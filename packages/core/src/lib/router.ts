@@ -637,10 +637,9 @@ function buildMenuOptions(
 
   const visible = children.filter((child) => !child.config.hidden);
   for (const child of [...visible].sort((a, b) => a.segment.localeCompare(b.segment))) {
-    const description = child.config.description || child.config.label;
     options.push({
       value: child.segment,
-      label: `${child.segment} - ${description}`,
+      label: `${child.segment} - ${child.config.label}`,
     });
   }
 
