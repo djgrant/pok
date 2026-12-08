@@ -54,23 +54,25 @@ export function spinner(text: string): () => void {
   draw();
   const timer = setInterval(draw, 80);
   // Discards what's typed meanwhile, unechoed, so it can't answer the next
-  // question or break up the spinner. The tty stays in line mode, so Ctrl-C
-  // still interrupts, after turning echo back on.
-  const stty = (setting: string) => Bun.spawnSync(['stty', setting], { stdin: 'inherit' });
+  // question or break up the spinner. Line mode is off too, or a line typed
+  // without Enter would wait in the tty and join the next answer. Ctrl-C
+  // still interrupts, after restoring both.
+  const stty = (...settings: string[]) =>
+    Bun.spawnSync(['stty', ...settings], { stdin: 'inherit' });
   const discard = () => {};
   const interrupt = () => {
-    stty('echo');
+    stty('echo', 'icanon');
     out.write('\n');
     process.exit(130);
   };
-  stty('-echo');
+  stty('-echo', '-icanon');
   process.stdin.on('data', discard).resume();
   process.on('SIGINT', interrupt);
   return () => {
     clearInterval(timer);
     process.off('SIGINT', interrupt);
     process.stdin.off('data', discard).pause();
-    stty('echo');
+    stty('echo', 'icanon');
     out.write('\r\x1b[2K');
   };
 }

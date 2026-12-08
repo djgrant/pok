@@ -90,6 +90,8 @@ async function maybeDelegate(): Promise<void> {
     console.error(`[pok] delegating to local launcher: ${localEntry}`);
   }
 
+  // The local launcher handles Ctrl-C; wait for its exit code.
+  process.on('SIGINT', () => {});
   const proc = Bun.spawnSync(['bun', localEntry!, ...args], {
     stdio: ['inherit', 'inherit', 'inherit'],
     env: { ...process.env, [DELEGATION_ENV]: '1' },
@@ -406,6 +408,8 @@ async function offerCommit(pkgDir: string, moduleNames: string[]): Promise<boole
 // Bun caches a failed package lookup for the life of the process, so modules
 // installed by this process only resolve in a new process.
 function relaunch(): never {
+  // The relaunched pok handles Ctrl-C; wait for its exit code.
+  process.on('SIGINT', () => {});
   const proc = Bun.spawnSync([process.execPath, ...process.argv.slice(1)], {
     stdio: ['inherit', 'inherit', 'inherit'],
     env: { ...process.env, [RELAUNCH_ENV]: '1' },
