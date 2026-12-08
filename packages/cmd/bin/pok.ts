@@ -16,7 +16,6 @@ import { resolve } from 'bun';
 import * as fs from 'fs';
 import * as path from 'path';
 import { styleText } from 'node:util';
-import * as readline from 'node:readline';
 import type { ConfigModule, LauncherSkeleton } from '../src/protocol';
 import { createDefaultCommands, isBuiltinCommand, runBuiltinDirect } from '../src/builtins';
 import {
@@ -32,6 +31,7 @@ import {
   operationInProgress,
   type PackageManager,
 } from '../src/git';
+import * as rail from '../src/rail';
 
 const args = process.argv.slice(2);
 
@@ -138,13 +138,11 @@ Run \`pok init\` to create a pok.config.ts file.
     const missing = ['@pokit/core'];
     if (!(await resolveModule('@pokit/terminal', configDir))) missing.push('@pokit/terminal');
     await ensureModulesInstalled(configDir, missing);
-  }
 
-  if (!configModule) {
-    const installCmd = getInstallCommand(configDir, ['@pokit/core']);
+    const installCmd = getInstallCommand(configDir, missing);
     console.error(
-      `Error: @pokit/core is not installed in ${configDir}\n\n` +
-        'Install it with:\n' +
+      `Error: ${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} not installed in ${configDir}\n\n` +
+        'Install with:\n' +
         `  ${installCmd}\n`
     );
     process.exit(1);
@@ -369,117 +367,133 @@ function getInstallCommand(pkgDir: string, moduleNames: string[]): string {
 }
 
 /**
- * Simple dependency-free Yes/No prompt.
- */
-async function askYesNo(question: string): Promise<boolean> {
-  if (!process.stdout.isTTY) return false;
-
-  // Bun lets the process exit while a second `for await (const line of
-  // console)` loop waits for input, so asking twice needs readline.
-  // `terminal: false` leaves the tty in line mode, so Ctrl-C still exits.
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-    terminal: false,
-  });
-  process.stdout.write(`${question} ${styleText('dim', '(Y/n)')} `);
-  try {
-    for await (const line of rl) {
-      const input = line.trim().toLowerCase();
-      if (input === '' || input === 'y' || input === 'yes') return true;
-      if (input === 'n' || input === 'no') return false;
-      process.stdout.write(`${styleText('dim', '│')}  Please enter y or n: `);
-    }
-    return false;
-  } finally {
-    rl.close();
-  }
-}
-
-/**
- * Offer to install missing pok modules. A successful install relaunches pok and
- * does not return. Returns when the user declines or the install fails.
+ * Offers to install missing pok modules, then to commit the manifest changes.
+ * Returns without asking when there is no terminal to ask on, so the caller
+ * can report the missing modules. Otherwise it does not return: pok relaunches
+ * after a successful install and exits if the user declines or it fails.
  */
 async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Promise<void> {
   // A relaunched pok that still cannot resolve the modules reports the error
   // instead of offering the install again.
   if (process.env[RELAUNCH_ENV] === '1') return;
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return;
 
   const installCmd = getInstallCommand(pkgDir, moduleNames);
-  const bar = styleText('dim', '│');
+  const them = moduleNames.length === 1 ? 'it' : 'them';
+  const packages = rail.list(moduleNames);
 
-  if (process.stdout.isTTY) {
-    console.log(
-      `\n${styleText('cyan', '◆')}  ${styleText('bold', 'pok needs these packages in this project')}`
-    );
-    for (const name of moduleNames) console.log(`${bar}  ${styleText('cyan', name)}`);
-    console.log(bar);
-  }
-
-  const confirmed = await askYesNo(
-    `${styleText('cyan', '◇')}  Install with ${styleText('bold', installCmd)}?`
+  console.log();
+  rail.open('pok');
+  rail.line();
+  rail.line(
+    moduleNames.length === 1
+      ? 'pok needs this package installed in the project:'
+      : 'pok needs these packages installed in the project:'
   );
+  for (const name of moduleNames) rail.line(`  ${styleText('cyan', name)}`);
+  rail.line();
 
-  if (!confirmed) return;
-
-  console.log(`${bar}\n`);
+  if (!(await rail.confirm(`Install ${them} with ${styleText('bold', installCmd)}?`))) {
+    rail.line();
+    rail.close(`pok can't run without ${them}. To install ${them} yourself, run:`, installCmd);
+    process.exit(1);
+  }
+  rail.line();
 
   const pm = getPMInfo(pkgDir).name;
-  const dirtyBefore = operationInProgress(pkgDir)
-    ? null
-    : dirtyFiles(pkgDir, manifestFiles(pkgDir, pm));
+  const before = operationInProgress(pkgDir) ? null : snapshotManifests(pkgDir, pm);
 
-  try {
-    const { $ } = await import('bun');
-    await $`${{ raw: installCmd }}`.cwd(pkgDir);
-    console.log(`\n${styleText('green', '✔')}  Installed ${moduleNames.join(', ')}\n`);
-  } catch (err) {
-    console.error(
-      `\n${styleText('red', '✖')}  Failed to install modules: ${err instanceof Error ? err.message : String(err)}`
-    );
-    return;
+  const stopSpinner = rail.spinner(`Installing ${packages}`);
+  const { $ } = await import('bun');
+  const result = await $`${{ raw: installCmd }}`.cwd(pkgDir).quiet().nothrow();
+  stopSpinner();
+
+  if (result.exitCode !== 0) {
+    rail.fail(`Couldn't install ${packages}`);
+    const output = `${result.stdout}${result.stderr}`.split('\n').filter((l) => l.trim());
+    for (const text of output) rail.line(styleText('dim', text));
+    rail.line();
+    rail.close(styleText('red', '✘ Failed'));
+    process.exit(1);
   }
+  rail.step(`Installed ${packages}`);
 
-  if (dirtyBefore) await offerCommit(pkgDir, pm, dirtyBefore, moduleNames);
+  const committed = before ? await offerCommit(pkgDir, pm, before, moduleNames) : false;
+  rail.line();
+  rail.close(styleText('green', committed ? '✔ Committed' : '✔ Done'));
 
   relaunch();
 }
 
+type ManifestSnapshot = Map<string, string | null>;
+
 /**
- * Offers to commit the package.json and lockfile changes the install made.
- * Files that already had uncommitted changes before the install are left out,
- * so the commit never sweeps up the user's own edits.
+ * Records the contents of the manifests that already have uncommitted changes,
+ * or returns null outside a git repo.
+ */
+function snapshotManifests(pkgDir: string, pm: PackageManager): ManifestSnapshot | null {
+  const dirty = dirtyFiles(pkgDir, manifestFiles(pkgDir, pm));
+  if (!dirty) return null;
+  return new Map([...dirty].map((f) => [f, readOrNull(f)]));
+}
+
+function readOrNull(file: string): string | null {
+  try {
+    return fs.readFileSync(file, 'utf-8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Offers to commit the package.json and lockfile changes the install made,
+ * returning whether it committed. Makes no offer when the install changed a
+ * file that already had uncommitted changes: committing it would sweep up the
+ * user's edits, and leaving it out would commit a lockfile that doesn't match
+ * the committed package.json.
  */
 async function offerCommit(
   pkgDir: string,
   pm: PackageManager,
-  dirtyBefore: Set<string>,
+  before: ManifestSnapshot,
   moduleNames: string[]
-): Promise<void> {
+): Promise<boolean> {
   // Looked up again because npm may have created the lockfile.
   const candidates = manifestFiles(pkgDir, pm);
-  const changed = [...(dirtyFiles(pkgDir, candidates) ?? [])].filter((f) => !dirtyBefore.has(f));
-  if (changed.length === 0) return;
+  const dirty = dirtyFiles(pkgDir, candidates);
+  if (!dirty) return false;
 
-  const names = changed.map((f) => path.relative(pkgDir, f)).join(', ');
-  const confirmed = await askYesNo(
-    `${styleText('cyan', '◇')}  Commit ${styleText('bold', names)}?`
-  );
-  if (!confirmed) {
-    console.log();
-    return;
+  const relative = (files: string[]) => rail.list(files.map((f) => path.relative(pkgDir, f)));
+  const clashes = [...before].filter(([f, contents]) => readOrNull(f) !== contents).map(([f]) => f);
+  if (clashes.length > 0) {
+    rail.line();
+    rail.line(
+      styleText(
+        'dim',
+        `Not offering to commit: ${relative(clashes)} already had uncommitted changes.`
+      )
+    );
+    return false;
   }
+
+  const changed = candidates.filter((f) => dirty.has(f) && !before.has(f));
+  if (changed.length === 0) return false;
+
+  rail.line();
+  if (!(await rail.confirm(`Commit ${styleText('bold', relative(changed))}?`))) return false;
 
   const result = commitFiles(
     pkgDir,
     changed,
     `chore: add ${moduleNames.map((m) => `\`${m}\``).join(', ')}`
   );
-  if (result.ok) {
-    console.log(`\n${styleText('green', '✔')}  Committed ${names}\n`);
-  } else {
-    console.error(`\n${styleText('red', '✖')}  Failed to commit: ${result.error}\n`);
+  if (!result.ok) {
+    rail.line();
+    rail.warn(`Couldn't commit`);
+    for (const text of result.error.split('\n')) rail.line(styleText('dim', text));
+    return false;
   }
+  return true;
 }
 
 const RELAUNCH_ENV = 'POK_RELAUNCHED';
@@ -512,10 +526,8 @@ async function runInFallbackMode(pkgDir: string) {
     if (!terminal) missing.push('@pokit/terminal');
 
     await ensureModulesInstalled(pkgDir, missing);
-  }
 
-  if (!core || !terminal) {
-    const installCmd = getInstallCommand(pkgDir, ['@pokit/core', '@pokit/terminal']);
+    const installCmd = getInstallCommand(pkgDir, missing);
     console.error(
       `Error: Required pok modules not found.\n\n` +
         `Install them in your project to enable the fallback menu:\n` +
