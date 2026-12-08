@@ -125,7 +125,12 @@ Run \`pok init\` to create a pok.config.ts file.
   const configModule = await resolveModule('@pokit/core', configDir);
 
   if (!configModule) {
-    await ensureModulesInstalled(configDir, ['@pokit/core']);
+    // Whether the config needs @pokit/terminal is only known once core can load
+    // it, so a missing terminal is installed now too. Otherwise the relaunch
+    // would ask a second time and make a second commit.
+    const missing = ['@pokit/core'];
+    if (!(await resolveModule('@pokit/terminal', configDir))) missing.push('@pokit/terminal');
+    await ensureModulesInstalled(configDir, missing);
   }
 
   if (!configModule) {
