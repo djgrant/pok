@@ -328,9 +328,9 @@ async function installOrExit(pkgDir: string, moduleNames: string[], hint?: strin
   }
   rail.line();
 
-  // Only adding a package changes package.json. A plain install leaves the
-  // lockfile alone or creates it, neither of which is pok's change to commit.
-  // With the manifests clean beforehand, every change after is the install's.
+  // Only an add is worth committing. A plain install leaves the lockfile alone
+  // or creates it, and neither is pok's change to commit. Requiring clean
+  // manifests beforehand means every change afterwards is the install's.
   const canCommit =
     adds.length > 0 && !operationInProgress(pkgDir) && dirtyManifests(pkgDir)?.files.length === 0;
 

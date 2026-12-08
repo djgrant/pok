@@ -29,7 +29,7 @@ export const realFiles: Files = {
   },
 };
 
-// Checked in this order in each folder.
+/** Lockfiles and the package manager that owns each, checked in this order in each folder. */
 export const LOCKFILES: [string, PackageManager][] = [
   ['pnpm-lock.yaml', 'pnpm'],
   ['bun.lock', 'bun'],
@@ -127,9 +127,10 @@ export function isDeclared(
 }
 
 /**
- * Returns the command that installs `missing` into `dir`. Packages that are
- * already declared only need the project's dependencies installed; any that
- * aren't are added as dev dependencies, which installs the rest too.
+ * Returns the command that installs `missing` into `dir`, and which of them it
+ * adds to package.json. Packages that are already declared only need the
+ * project's dependencies installed; any that aren't are added as dev
+ * dependencies, which installs the rest too.
  */
 export function installPlan(
   dir: string,
