@@ -2,8 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { commitFiles, dirtyFiles, operationInProgress } from '../src/git';
-import { manifestFiles } from '../src/project';
+import { commitFiles, dirtyManifests, operationInProgress } from '../src/git';
 
 function git(cwd: string, ...args: string[]): string {
   const proc = Bun.spawnSync(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
@@ -35,23 +34,24 @@ describe('git helpers', () => {
   it('returns null outside a git repo', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pok-nogit-'));
     try {
-      expect(dirtyFiles(dir, [path.join(dir, 'package.json')])).toBeNull();
+      expect(dirtyManifests(dir)).toBeNull();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('reports only the given files that are modified or new', () => {
+  it('reports the package.json files and lockfiles that are modified or new', () => {
     fs.mkdirSync(path.join(repo, 'node_modules', 'foo'), { recursive: true });
     fs.writeFileSync(path.join(repo, 'node_modules', 'foo', 'package.json'), '{}');
+    fs.mkdirSync(path.join(repo, 'apps', 'web'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'apps', 'web', 'package.json'), '{}');
     fs.writeFileSync(path.join(repo, 'package.json'), '{"a":1}');
     fs.writeFileSync(path.join(repo, 'bun.lock'), '');
     fs.writeFileSync(path.join(repo, 'README.md'), 'changed');
 
-    const files = dirtyFiles(repo, manifestFiles(repo, 'bun'));
-    expect([...files!].sort()).toEqual(
-      [path.join(repo, 'bun.lock'), path.join(repo, 'package.json')].sort()
-    );
+    const dirty = dirtyManifests(path.join(repo, 'apps', 'web'));
+    expect(dirty?.root).toBe(repo);
+    expect(dirty?.files.sort()).toEqual(['apps/web/package.json', 'bun.lock', 'package.json']);
   });
 
   it('commits only the given files, leaving other staged changes staged', () => {
@@ -60,11 +60,7 @@ describe('git helpers', () => {
     fs.writeFileSync(path.join(repo, 'package.json'), '{"a":1}');
     fs.writeFileSync(path.join(repo, 'bun.lock'), '');
 
-    const result = commitFiles(
-      repo,
-      [path.join(repo, 'package.json'), path.join(repo, 'bun.lock')],
-      'chore: add `@pokit/core`'
-    );
+    const result = commitFiles(repo, ['package.json', 'bun.lock'], 'chore: add `@pokit/core`');
 
     expect(result).toEqual({ ok: true });
     expect(git(repo, 'log', '-1', '--format=%s').trim()).toBe('chore: add `@pokit/core`');
@@ -94,11 +90,7 @@ describe('git helpers', () => {
     fs.writeFileSync(path.join(repo, 'package.json'), '{"a":1}');
     fs.writeFileSync(path.join(repo, 'bun.lock'), '');
 
-    const result = commitFiles(
-      repo,
-      [path.join(repo, 'package.json'), path.join(repo, 'bun.lock')],
-      'chore: add `@pokit/core`'
-    );
+    const result = commitFiles(repo, ['package.json', 'bun.lock'], 'chore: add `@pokit/core`');
 
     expect(result.ok).toBe(false);
     expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe('');

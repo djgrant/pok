@@ -12,7 +12,7 @@
  * Then run `pok` from any project with a pok.config.ts file.
  */
 
-import { $, resolve } from 'bun';
+import { resolve } from 'bun';
 import * as fs from 'fs';
 import * as path from 'path';
 import { styleText } from 'node:util';
@@ -24,15 +24,8 @@ import {
   shouldDelegate,
   coreSupportsTerminalDefaults,
 } from '../src/delegate';
-import { commitFiles, dirtyFiles, operationInProgress } from '../src/git';
-import {
-  findRepoRoot,
-  installPlan,
-  isInstalled,
-  manifestFiles,
-  realFiles,
-  type PackageManager,
-} from '../src/project';
+import { commitFiles, dirtyManifests, operationInProgress } from '../src/git';
+import { installPlan, isInstalled } from '../src/project';
 import * as rail from '../src/rail';
 
 const args = process.argv.slice(2);
@@ -319,7 +312,7 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
   if (relaunched) return;
   if (!process.stdin.isTTY || !process.stdout.isTTY) return;
 
-  const { pm, command: installCmd, adds } = installPlan(pkgDir, moduleNames);
+  const { command: installCmd, adds } = installPlan(pkgDir, moduleNames);
   const them = moduleNames.length === 1 ? 'it' : 'them';
   const packages = rail.list(moduleNames);
 
@@ -343,16 +336,29 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
 
   // Only adding a package changes package.json. A plain install leaves the
   // lockfile alone or creates it, neither of which is pok's change to commit.
-  const before =
-    adds.length === 0 || operationInProgress(pkgDir) ? null : snapshotManifests(pkgDir, pm);
+  // With the manifests clean beforehand, every change after is the install's.
+  const canCommit =
+    adds.length > 0 && !operationInProgress(pkgDir) && dirtyManifests(pkgDir)?.files.length === 0;
 
   const stopSpinner = rail.spinner(`Installing ${packages}`);
-  const result = await $`${{ raw: installCmd }}`.cwd(pkgDir).quiet().nothrow();
+  // No stdin, so a package manager that would prompt fails instead of waiting
+  // behind the spinner.
+  const proc = Bun.spawn(installCmd.split(' '), {
+    cwd: pkgDir,
+    stdin: 'ignore',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
   stopSpinner();
 
-  if (result.exitCode !== 0) {
+  if (exitCode !== 0) {
     rail.fail(`Couldn't install ${packages}`);
-    const output = `${result.stdout}${result.stderr}`.split('\n').filter((l) => l.trim());
+    const output = `${stdout}${stderr}`.split('\n').filter((l) => l.trim());
     for (const text of output.slice(-15)) rail.line(styleText('dim', text));
     rail.line();
     rail.close(styleText('red', '✘ Failed'));
@@ -360,53 +366,24 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
   }
   rail.step(`Installed ${packages}`);
 
-  const committed = before ? await offerCommit(pkgDir, pm, before, adds) : false;
+  const committed = canCommit ? await offerCommit(pkgDir, adds) : false;
   rail.line();
   rail.close(styleText('green', committed ? '✔ Committed' : '✔ Done'));
 
   relaunch();
 }
 
-type ManifestSnapshot = Map<string, string | null>;
-
-/**
- * Records the contents of the manifests that already have uncommitted changes,
- * or returns null outside a git repo.
- */
-function snapshotManifests(pkgDir: string, pm: PackageManager): ManifestSnapshot | null {
-  const dirty = dirtyFiles(pkgDir, manifestFiles(pkgDir, pm));
-  if (!dirty) return null;
-  return new Map([...dirty].map((f) => [f, realFiles.read(f)]));
-}
-
 /**
  * Offers to commit the package.json and lockfile changes the install made,
- * returning whether it committed. Makes no offer when the install changed a
- * file that already had uncommitted changes: committing it would sweep up the
- * user's edits, and leaving it out would commit a lockfile that doesn't match
- * the committed package.json.
+ * returning whether it committed. Only called when those files were clean
+ * before the install, so the commit holds nothing but the install's changes.
  */
-async function offerCommit(
-  pkgDir: string,
-  pm: PackageManager,
-  before: ManifestSnapshot,
-  moduleNames: string[]
-): Promise<boolean> {
-  // Looked up again because npm may have created the lockfile.
-  const candidates = manifestFiles(pkgDir, pm);
-  const dirty = dirtyFiles(pkgDir, candidates);
-  if (!dirty) return false;
-
-  const clashed = [...before].some(([f, contents]) => realFiles.read(f) !== contents);
-  if (clashed) return false;
-
-  const changed = candidates.filter((f) => dirty.has(f) && !before.has(f));
-  if (changed.length === 0) return false;
+async function offerCommit(pkgDir: string, moduleNames: string[]): Promise<boolean> {
+  const changed = dirtyManifests(pkgDir);
+  if (!changed || changed.files.length === 0) return false;
 
   rail.line();
-  const root = findRepoRoot(pkgDir) ?? pkgDir;
-  const names = rail.list(changed.map((f) => path.relative(root, f)));
-  if (!(await rail.confirm(`Commit ${styleText('bold', names)}?`))) return false;
+  if (!(await rail.confirm(`Commit ${styleText('bold', rail.list(changed.files))}?`))) return false;
 
   rail.line();
   const message = await rail.text(
@@ -415,7 +392,7 @@ async function offerCommit(
   );
   if (!message) return false;
 
-  const result = commitFiles(pkgDir, changed, message);
+  const result = commitFiles(changed.root, changed.files, message);
   if (!result.ok) {
     rail.line();
     rail.warn(`Couldn't commit`);

@@ -1,13 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import * as os from 'os';
 import * as path from 'path';
-import {
-  detectPackageManager,
-  installPlan,
-  isInstalled,
-  manifestFiles,
-  type Files,
-} from '../src/project';
+import { detectPackageManager, installPlan, isInstalled, type Files } from '../src/project';
 
 function files(tree: Record<string, string>): Files {
   const dirs = new Set<string>();
@@ -114,21 +108,5 @@ describe('installPlan', () => {
     );
     const yarn2 = files({ ...yarn1, '/repo/.yarnrc.yml': '' });
     expect(installPlan('/repo', ['@pokit/core'], yarn2).command).toBe('yarn add -D @pokit/core');
-  });
-});
-
-describe('manifestFiles', () => {
-  it('lists the package.json, the nearest lockfile and the package.json beside it', () => {
-    const fs = files({ '/repo/bun.lock': '', '/repo/apps/web/yarn.lock': '' });
-    expect(manifestFiles('/repo/apps/web', 'bun', fs)).toEqual([
-      '/repo/apps/web/package.json',
-      '/repo/bun.lock',
-      '/repo/package.json',
-    ]);
-    expect(manifestFiles('/repo/apps/web', 'yarn', fs)).toEqual([
-      '/repo/apps/web/package.json',
-      '/repo/apps/web/yarn.lock',
-    ]);
-    expect(manifestFiles('/repo/apps/web', 'npm', fs)).toEqual(['/repo/apps/web/package.json']);
   });
 });

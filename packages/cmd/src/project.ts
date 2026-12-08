@@ -30,7 +30,7 @@ export const realFiles: Files = {
 };
 
 // Checked in this order in each folder.
-const LOCKFILES: [string, PackageManager][] = [
+export const LOCKFILES: [string, PackageManager][] = [
   ['pnpm-lock.yaml', 'pnpm'],
   ['bun.lock', 'bun'],
   ['bun.lockb', 'bun'],
@@ -53,14 +53,6 @@ function* upToRepoRoot(dir: string, files: Files): Generator<string> {
   }
 }
 
-/** Returns the git repo root at or above `dir`, or null outside a repo. */
-export function findRepoRoot(dir: string, files: Files = realFiles): string | null {
-  for (const d of upToRepoRoot(dir, files)) {
-    if (files.exists(path.join(d, '.git'))) return d;
-  }
-  return null;
-}
-
 function readJson(file: string, files: Files): Record<string, unknown> | null {
   const text = files.read(file);
   if (text === null) return null;
@@ -72,25 +64,6 @@ function readJson(file: string, files: Files): Record<string, unknown> | null {
 }
 
 /**
- * Returns the nearest lockfile at or above `dir`, limited to `pm`'s lockfiles
- * when given.
- */
-export function findLockfile(
-  dir: string,
-  pm?: PackageManager,
-  files: Files = realFiles
-): { pm: PackageManager; path: string } | null {
-  for (const d of upToRepoRoot(dir, files)) {
-    for (const [name, owner] of LOCKFILES) {
-      if (pm && owner !== pm) continue;
-      const file = path.join(d, name);
-      if (files.exists(file)) return { pm: owner, path: file };
-    }
-  }
-  return null;
-}
-
-/**
  * Returns the package manager `dir` uses: the owner of the nearest lockfile,
  * else the nearest `packageManager` field, else bun, the one package manager
  * the launcher knows is on the machine.
@@ -99,8 +72,12 @@ export function detectPackageManager(
   dir: string,
   files: Files = realFiles
 ): { pm: PackageManager; lockfile: string | null } {
-  const lockfile = findLockfile(dir, undefined, files);
-  if (lockfile) return { pm: lockfile.pm, lockfile: lockfile.path };
+  for (const d of upToRepoRoot(dir, files)) {
+    for (const [name, pm] of LOCKFILES) {
+      const lockfile = path.join(d, name);
+      if (files.exists(lockfile)) return { pm, lockfile };
+    }
+  }
 
   for (const d of upToRepoRoot(dir, files)) {
     const field = readJson(path.join(d, 'package.json'), files)?.packageManager;
@@ -185,18 +162,4 @@ export function installPlan(
     case 'npm':
       return { pm, command: `npm install --save-dev ${names}`, adds };
   }
-}
-
-/**
- * Returns the files an install into `dir` can change: its `package.json`, the
- * nearest lockfile of `pm`, and the `package.json` beside that lockfile.
- */
-export function manifestFiles(dir: string, pm: PackageManager, files: Files = realFiles): string[] {
-  const result = new Set([path.join(dir, 'package.json')]);
-  const lockfile = findLockfile(dir, pm, files);
-  if (lockfile) {
-    result.add(lockfile.path);
-    result.add(path.join(path.dirname(lockfile.path), 'package.json'));
-  }
-  return [...result];
 }
