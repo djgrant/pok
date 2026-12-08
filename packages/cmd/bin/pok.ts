@@ -140,15 +140,7 @@ Run \`pok init\` to create a pok.config.ts file.
     // would ask a second time and make a second commit.
     const missing = ['@pokit/core'];
     if (!isInstalled('@pokit/terminal', configDir)) missing.push('@pokit/terminal');
-    await ensureModulesInstalled(configDir, missing);
-
-    const installCmd = installPlan(configDir, missing).command;
-    console.error(
-      `Error: ${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} not installed in ${configDir}\n\n` +
-        'Install with:\n' +
-        `  ${installCmd}\n`
-    );
-    process.exit(1);
+    await installOrExit(configDir, missing);
   }
 
   // Step 3: Load and validate config using the dynamically imported module
@@ -221,20 +213,13 @@ async function resolveTerminalDefaults(
     return null;
   }
 
-  const terminal = await resolveModule('@pokit/terminal', configDir);
-  if (!terminal) {
-    await ensureModulesInstalled(configDir, ['@pokit/terminal']);
-  }
-
-  if (!terminal || typeof terminal.createTerminalUI !== 'function') {
-    const installCmd = installPlan(configDir, ['@pokit/terminal']).command;
-    console.error(
-      `Error: pok.config.ts omits a reporter/prompter and the default UI (@pokit/terminal) is not installed.\n\n` +
-        `Install it with:\n  ${installCmd}\n\n` +
-        `Or provide reporter and prompter explicitly in your config.`
-    );
-    process.exit(1);
-  }
+  const terminal =
+    (await resolveModule('@pokit/terminal', configDir)) ??
+    (await installOrExit(
+      configDir,
+      ['@pokit/terminal'],
+      'Or provide reporter and prompter explicitly in your config.'
+    ));
 
   return terminal.createTerminalUI({ theme: config.theme });
 }
@@ -301,18 +286,25 @@ async function resolveModule(name: string, configDir: string) {
 }
 
 /**
- * Offers to install missing pok modules, then to commit the manifest changes.
- * Returns without asking when there is no terminal to ask on, so the caller
- * can report the missing modules. Otherwise it does not return: pok relaunches
- * after a successful install and exits if the user declines or it fails.
+ * Offers to install missing pok modules, then to commit the manifest changes,
+ * then relaunches pok. Exits if the user declines or the install fails. With
+ * no terminal to ask on, it reports the missing modules, followed by `hint`.
  */
-async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Promise<void> {
+async function installOrExit(pkgDir: string, moduleNames: string[], hint?: string): Promise<never> {
+  const { pm, command: installCmd, adds } = installPlan(pkgDir, moduleNames);
+
   // A relaunched pok that still cannot resolve the modules reports the error
   // instead of offering the install again.
-  if (relaunched) return;
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return;
+  if (relaunched || !process.stdin.isTTY || !process.stdout.isTTY) {
+    const are = moduleNames.length === 1 ? 'is' : 'are';
+    console.error(
+      `Error: ${rail.list(moduleNames)} ${are} not installed in ${pkgDir}\n\n` +
+        `Install with:\n  ${installCmd}\n` +
+        (hint ? `\n${hint}\n` : '')
+    );
+    process.exit(1);
+  }
 
-  const { command: installCmd, adds } = installPlan(pkgDir, moduleNames);
   const them = moduleNames.length === 1 ? 'it' : 'them';
   const packages = rail.list(moduleNames);
 
@@ -341,25 +333,34 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
     adds.length > 0 && !operationInProgress(pkgDir) && dirtyManifests(pkgDir)?.files.length === 0;
 
   const stopSpinner = rail.spinner(`Installing ${packages}`);
-  // No stdin, so a package manager that would prompt fails instead of waiting
-  // behind the spinner.
-  const proc = Bun.spawn(installCmd.split(' '), {
-    cwd: pkgDir,
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  let output: string;
+  let exitCode: number;
+  try {
+    // No stdin, so a package manager that would prompt fails instead of
+    // waiting behind the spinner.
+    const proc = Bun.spawn(installCmd.split(' '), {
+      cwd: pkgDir,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    output = stdout + stderr;
+    exitCode = await proc.exited;
+  } catch {
+    // Spawning throws when the package manager isn't on the PATH.
+    output = `${pm} isn't installed`;
+    exitCode = 1;
+  }
   stopSpinner();
 
   if (exitCode !== 0) {
     rail.fail(`Couldn't install ${packages}`);
-    const output = `${stdout}${stderr}`.split('\n').filter((l) => l.trim());
-    for (const text of output.slice(-15)) rail.line(styleText('dim', text));
+    const lines = output.split('\n').filter((l) => l.trim());
+    for (const text of lines.slice(-15)) rail.line(styleText('dim', text));
     rail.line();
     rail.close(styleText('red', '✘ Failed'));
     process.exit(1);
@@ -425,16 +426,7 @@ async function runInFallbackMode(pkgDir: string) {
   }
 
   if (missing.length > 0) {
-    await ensureModulesInstalled(pkgDir, missing);
-
-    const installCmd = installPlan(pkgDir, missing).command;
-    console.error(
-      `Error: Required pok modules not found.\n\n` +
-        `Install them in your project to enable the fallback menu:\n` +
-        `  ${installCmd}\n\n` +
-        `Or run \`pok init\` to bootstrap a configuration.`
-    );
-    process.exit(1);
+    await installOrExit(pkgDir, missing, 'Or run `pok init` to bootstrap a configuration.');
   }
 
   const core = await resolveModule('@pokit/core', pkgDir);

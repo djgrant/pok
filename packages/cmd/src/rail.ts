@@ -53,8 +53,24 @@ export function spinner(text: string): () => void {
     out.write(`\r\x1b[2K${styleText('magenta', frames[i++ % frames.length]!)}  ${text}`);
   draw();
   const timer = setInterval(draw, 80);
+  // Discards what's typed meanwhile, unechoed, so it can't answer the next
+  // question or break up the spinner. The tty stays in line mode, so Ctrl-C
+  // still interrupts, after turning echo back on.
+  const stty = (setting: string) => Bun.spawnSync(['stty', setting], { stdin: 'inherit' });
+  const discard = () => {};
+  const interrupt = () => {
+    stty('echo');
+    out.write('\n');
+    process.exit(130);
+  };
+  stty('-echo');
+  process.stdin.on('data', discard).resume();
+  process.on('SIGINT', interrupt);
   return () => {
     clearInterval(timer);
+    process.off('SIGINT', interrupt);
+    process.stdin.off('data', discard).pause();
+    stty('echo');
     out.write('\r\x1b[2K');
   };
 }
