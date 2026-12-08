@@ -6,15 +6,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
-
-const LOCKFILES: Record<PackageManager, string[]> = {
-  npm: ['package-lock.json', 'npm-shrinkwrap.json'],
-  pnpm: ['pnpm-lock.yaml'],
-  yarn: ['yarn.lock'],
-  bun: ['bun.lock', 'bun.lockb'],
-};
-
 function git(cwd: string, args: string[]) {
   // Literal pathspecs stop file paths being read as globs.
   const proc = Bun.spawnSync(['git', '--literal-pathspecs', ...args], {
@@ -27,32 +18,6 @@ function git(cwd: string, args: string[]) {
     stdout: proc.stdout.toString(),
     stderr: proc.stderr.toString(),
   };
-}
-
-/**
- * Returns the files an install into `pkgDir` can change: its `package.json`,
- * the nearest lockfile of `pm` at or above `pkgDir`, and the `package.json`
- * beside that lockfile (the workspace root in a monorepo).
- */
-export function manifestFiles(
-  pkgDir: string,
-  pm: PackageManager,
-  exists: (p: string) => boolean = fs.existsSync
-): string[] {
-  const files = new Set([path.join(pkgDir, 'package.json')]);
-  let dir = pkgDir;
-  while (true) {
-    const lockfile = LOCKFILES[pm].map((name) => path.join(dir, name)).find(exists);
-    if (lockfile) {
-      files.add(lockfile);
-      files.add(path.join(dir, 'package.json'));
-      break;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return [...files];
 }
 
 /**

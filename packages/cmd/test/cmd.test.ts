@@ -317,12 +317,14 @@ export const command = defineCommand({
 `
       );
 
-      // Link packages (only core - @pokit/terminal resolves from the launcher).
+      // The launcher only loads packages the project has installed, so the
+      // default UI's @pokit/terminal is linked alongside core.
       const nodeModulesDir = path.join(tempDir, 'node_modules', '@pokit');
       fs.mkdirSync(nodeModulesDir, { recursive: true });
 
       const packagesDir = path.resolve(import.meta.dir, '../..');
       fs.symlinkSync(path.join(packagesDir, 'core'), path.join(nodeModulesDir, 'core'));
+      fs.symlinkSync(path.join(packagesDir, 'terminal'), path.join(nodeModulesDir, 'terminal'));
     });
 
     afterAll(() => {

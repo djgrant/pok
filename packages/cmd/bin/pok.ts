@@ -24,13 +24,14 @@ import {
   shouldDelegate,
   coreSupportsTerminalDefaults,
 } from '../src/delegate';
+import { commitFiles, dirtyFiles, operationInProgress } from '../src/git';
 import {
-  commitFiles,
-  dirtyFiles,
+  findRepoRoot,
+  installPlan,
+  isInstalled,
   manifestFiles,
-  operationInProgress,
   type PackageManager,
-} from '../src/git';
+} from '../src/project';
 import * as rail from '../src/rail';
 
 const args = process.argv.slice(2);
@@ -47,6 +48,8 @@ await maybeDelegate();
  * Returns null when no local pokit is installed/resolvable.
  */
 async function resolveLocalPokitEntry(fromDir: string): Promise<string | null> {
+  // Without this check Bun would resolve pokit from its global cache.
+  if (!isInstalled('pokit', fromDir)) return null;
   try {
     const entry = await resolve('pokit', fromDir);
     return fs.realpathSync(entry);
@@ -139,7 +142,7 @@ Run \`pok init\` to create a pok.config.ts file.
     if (!(await resolveModule('@pokit/terminal', configDir))) missing.push('@pokit/terminal');
     await ensureModulesInstalled(configDir, missing);
 
-    const installCmd = getInstallCommand(configDir, missing);
+    const installCmd = installCommand(configDir, missing);
     console.error(
       `Error: ${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} not installed in ${configDir}\n\n` +
         'Install with:\n' +
@@ -224,7 +227,7 @@ async function resolveTerminalDefaults(
   }
 
   if (!terminal || typeof terminal.createTerminalUI !== 'function') {
-    const installCmd = getInstallCommand(configDir, ['@pokit/terminal']);
+    const installCmd = installCommand(configDir, ['@pokit/terminal']);
     console.error(
       `Error: pok.config.ts omits a reporter/prompter and the default UI (@pokit/terminal) is not installed.\n\n` +
         `Install it with:\n  ${installCmd}\n\n` +
@@ -287,9 +290,12 @@ function findPackageJsonSimple(startDir: string): { pkgPath: string; pkgDir: str
 }
 
 /**
- * Try to resolve a module from the project directory, then from the launcher's own dependencies.
+ * Loads a module the project has installed, or returns null when it hasn't.
  */
 async function resolveModule(name: string, configDir: string) {
+  // Checked on disk first: Bun's resolver can load a package the project never
+  // installed, from Bun's global cache.
+  if (!isInstalled(name, configDir)) return null;
   try {
     // 1. Try resolving from the project's node_modules
     const projectModulePath = await resolve(name, configDir);
@@ -304,66 +310,8 @@ async function resolveModule(name: string, configDir: string) {
   }
 }
 
-/**
- * Detect the package manager and workspace status.
- */
-function getPMInfo(projectRoot: string): {
-  name: PackageManager;
-  isWorkspaceRoot: boolean;
-} {
-  let name: PackageManager = 'npm';
-  let isWorkspaceRoot = false;
-
-  if (fs.existsSync(path.join(projectRoot, 'pnpm-lock.yaml'))) {
-    name = 'pnpm';
-    if (fs.existsSync(path.join(projectRoot, 'pnpm-workspace.yaml'))) {
-      isWorkspaceRoot = true;
-    }
-  } else if (
-    fs.existsSync(path.join(projectRoot, 'bun.lockb')) ||
-    fs.existsSync(path.join(projectRoot, 'bun.lock'))
-  ) {
-    name = 'bun';
-    // Bun doesn't strictly require a flag for root, but we can detect it
-    try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf-8'));
-      if (pkg.workspaces) isWorkspaceRoot = true;
-    } catch {}
-  } else if (fs.existsSync(path.join(projectRoot, 'yarn.lock'))) {
-    name = 'yarn';
-    try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf-8'));
-      if (pkg.workspaces) isWorkspaceRoot = true;
-    } catch {}
-  } else {
-    name = 'npm';
-    try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf-8'));
-      if (pkg.workspaces) isWorkspaceRoot = true;
-    } catch {}
-  }
-
-  return { name, isWorkspaceRoot };
-}
-
-/**
- * Generate the appropriate installation command for the detected PM.
- */
-function getInstallCommand(pkgDir: string, moduleNames: string[]): string {
-  const { name, isWorkspaceRoot } = getPMInfo(pkgDir);
-  const modules = moduleNames.join(' ');
-
-  switch (name) {
-    case 'pnpm':
-      return `pnpm add -D ${modules}${isWorkspaceRoot ? ' -w' : ''}`;
-    case 'yarn':
-      return `yarn add -D ${modules}${isWorkspaceRoot ? ' -W' : ''}`;
-    case 'bun':
-      return `bun add -d ${modules}`;
-    case 'npm':
-    default:
-      return `npm install --save-dev ${modules}`;
-  }
+function installCommand(pkgDir: string, moduleNames: string[]): string {
+  return installPlan(pkgDir, moduleNames).command;
 }
 
 /**
@@ -378,7 +326,7 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
   if (process.env[RELAUNCH_ENV] === '1') return;
   if (!process.stdin.isTTY || !process.stdout.isTTY) return;
 
-  const installCmd = getInstallCommand(pkgDir, moduleNames);
+  const { pm, command: installCmd, adds } = installPlan(pkgDir, moduleNames);
   const them = moduleNames.length === 1 ? 'it' : 'them';
   const packages = rail.list(moduleNames);
 
@@ -400,8 +348,10 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
   }
   rail.line();
 
-  const pm = getPMInfo(pkgDir).name;
-  const before = operationInProgress(pkgDir) ? null : snapshotManifests(pkgDir, pm);
+  // Only adding a package changes package.json. A plain install leaves the
+  // lockfile alone or creates it, neither of which is pok's change to commit.
+  const before =
+    adds.length === 0 || operationInProgress(pkgDir) ? null : snapshotManifests(pkgDir, pm);
 
   const stopSpinner = rail.spinner(`Installing ${packages}`);
   const { $ } = await import('bun');
@@ -418,7 +368,7 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
   }
   rail.step(`Installed ${packages}`);
 
-  const committed = before ? await offerCommit(pkgDir, pm, before, moduleNames) : false;
+  const committed = before ? await offerCommit(pkgDir, pm, before, adds) : false;
   rail.line();
   rail.close(styleText('green', committed ? '✔ Committed' : '✔ Done'));
 
@@ -463,7 +413,13 @@ async function offerCommit(
   const dirty = dirtyFiles(pkgDir, candidates);
   if (!dirty) return false;
 
-  const relative = (files: string[]) => rail.list(files.map((f) => path.relative(pkgDir, f)));
+  // Paths read from the project folder unless one is outside it, as a
+  // workspace root lockfile is, where they read from the repo root instead.
+  const relative = (files: string[]) => {
+    const outside = files.some((f) => path.relative(pkgDir, f).startsWith('..'));
+    const base = (outside && findRepoRoot(pkgDir)) || pkgDir;
+    return rail.list(files.map((f) => path.relative(base, f)));
+  };
   const clashes = [...before].filter(([f, contents]) => readOrNull(f) !== contents).map(([f]) => f);
   if (clashes.length > 0) {
     rail.line();
@@ -527,7 +483,7 @@ async function runInFallbackMode(pkgDir: string) {
 
     await ensureModulesInstalled(pkgDir, missing);
 
-    const installCmd = getInstallCommand(pkgDir, missing);
+    const installCmd = installCommand(pkgDir, missing);
     console.error(
       `Error: Required pok modules not found.\n\n` +
         `Install them in your project to enable the fallback menu:\n` +
