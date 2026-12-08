@@ -16,6 +16,7 @@ import { resolve } from 'bun';
 import * as fs from 'fs';
 import * as path from 'path';
 import { styleText } from 'node:util';
+import * as readline from 'node:readline';
 import type { ConfigModule, LauncherSkeleton } from '../src/protocol';
 import { createDefaultCommands, isBuiltinCommand, runBuiltinDirect } from '../src/builtins';
 import {
@@ -373,14 +374,26 @@ function getInstallCommand(pkgDir: string, moduleNames: string[]): string {
 async function askYesNo(question: string): Promise<boolean> {
   if (!process.stdout.isTTY) return false;
 
+  // Bun lets the process exit while a second `for await (const line of
+  // console)` loop waits for input, so asking twice needs readline.
+  // `terminal: false` leaves the tty in line mode, so Ctrl-C still exits.
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+    terminal: false,
+  });
   process.stdout.write(`${question} ${styleText('dim', '(Y/n)')} `);
-  for await (const line of console) {
-    const input = line.trim().toLowerCase();
-    if (input === '' || input === 'y' || input === 'yes') return true;
-    if (input === 'n' || input === 'no') return false;
-    process.stdout.write(`${styleText('dim', '│')}  Please enter y or n: `);
+  try {
+    for await (const line of rl) {
+      const input = line.trim().toLowerCase();
+      if (input === '' || input === 'y' || input === 'yes') return true;
+      if (input === 'n' || input === 'no') return false;
+      process.stdout.write(`${styleText('dim', '│')}  Please enter y or n: `);
+    }
+    return false;
+  } finally {
+    rl.close();
   }
-  return false;
 }
 
 /**
