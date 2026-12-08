@@ -6,18 +6,22 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const MANIFEST_FILES = new Set([
-  'package.json',
-  'package-lock.json',
-  'npm-shrinkwrap.json',
-  'pnpm-lock.yaml',
-  'yarn.lock',
-  'bun.lock',
-  'bun.lockb',
-]);
+export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
+
+const LOCKFILES: Record<PackageManager, string[]> = {
+  npm: ['package-lock.json', 'npm-shrinkwrap.json'],
+  pnpm: ['pnpm-lock.yaml'],
+  yarn: ['yarn.lock'],
+  bun: ['bun.lock', 'bun.lockb'],
+};
 
 function git(cwd: string, args: string[]) {
-  const proc = Bun.spawnSync(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
+  // Literal pathspecs stop file paths being read as globs.
+  const proc = Bun.spawnSync(['git', '--literal-pathspecs', ...args], {
+    cwd,
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
   return {
     ok: proc.exitCode === 0,
     stdout: proc.stdout.toString(),
@@ -26,38 +30,62 @@ function git(cwd: string, args: string[]) {
 }
 
 /**
- * Returns the absolute paths of package manifests and lockfiles with
- * uncommitted changes anywhere in the git repo containing `dir`, or null when
- * `dir` is not inside a git work tree (or git is unavailable).
+ * Returns the files an install into `pkgDir` can change: its `package.json`,
+ * the nearest lockfile of `pm` at or above `pkgDir`, and the `package.json`
+ * beside that lockfile (the workspace root in a monorepo).
  */
-export function dirtyManifestFiles(dir: string): Set<string> | null {
+export function manifestFiles(
+  pkgDir: string,
+  pm: PackageManager,
+  exists: (p: string) => boolean = fs.existsSync
+): string[] {
+  const files = new Set([path.join(pkgDir, 'package.json')]);
+  let dir = pkgDir;
+  while (true) {
+    const lockfile = LOCKFILES[pm].map((name) => path.join(dir, name)).find(exists);
+    if (lockfile) {
+      files.add(lockfile);
+      files.add(path.join(dir, 'package.json'));
+      break;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return [...files];
+}
+
+/**
+ * Returns which of `files` have uncommitted changes (including being new and
+ * untracked), or null when `dir` is not inside a git work tree or git is
+ * unavailable.
+ */
+export function dirtyFiles(dir: string, files: string[]): Set<string> | null {
   let root: ReturnType<typeof git>;
   let status: ReturnType<typeof git>;
   try {
     root = git(dir, ['rev-parse', '--show-toplevel']);
     if (!root.ok) return null;
-    status = git(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+    if (files.length === 0) return new Set();
+    status = git(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', ...files]);
     if (!status.ok) return null;
   } catch {
     return null;
   }
 
   const repoRoot = root.stdout.trim();
-  const files = new Set<string>();
+  const dirty = new Set<string>();
   const entries = status.stdout.split('\0');
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!;
     if (entry.length < 4) continue;
     const code = entry.slice(0, 2);
-    const file = entry.slice(3);
     // With -z, a rename or copy is followed by an extra entry holding the
     // original path, which must be skipped.
-    if (code[0] === 'R' || code[0] === 'C') i++;
-    if (MANIFEST_FILES.has(path.basename(file))) {
-      files.add(path.join(repoRoot, file));
-    }
+    if (/[RC]/.test(code)) i++;
+    dirty.add(path.join(repoRoot, entry.slice(3)));
   }
-  return files;
+  return dirty;
 }
 
 // Markers git leaves in the git dir while an operation awaits completion.

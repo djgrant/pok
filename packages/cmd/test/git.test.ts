@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { commitFiles, dirtyManifestFiles, operationInProgress } from '../src/git';
+import { commitFiles, dirtyFiles, manifestFiles, operationInProgress } from '../src/git';
 
 function git(cwd: string, ...args: string[]): string {
   const proc = Bun.spawnSync(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
@@ -34,27 +34,39 @@ describe('git helpers', () => {
   it('returns null outside a git repo', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pok-nogit-'));
     try {
-      expect(dirtyManifestFiles(dir)).toBeNull();
+      expect(dirtyFiles(dir, [path.join(dir, 'package.json')])).toBeNull();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('lists modified and untracked manifests, including at the repo root', () => {
-    fs.mkdirSync(path.join(repo, 'app'));
-    fs.writeFileSync(path.join(repo, 'app', 'package.json'), '{}');
+  it('reports only the given files that are modified or new', () => {
+    fs.mkdirSync(path.join(repo, 'node_modules', 'foo'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'node_modules', 'foo', 'package.json'), '{}');
     fs.writeFileSync(path.join(repo, 'package.json'), '{"a":1}');
     fs.writeFileSync(path.join(repo, 'bun.lock'), '');
     fs.writeFileSync(path.join(repo, 'README.md'), 'changed');
 
-    const files = dirtyManifestFiles(path.join(repo, 'app'));
+    const files = dirtyFiles(repo, manifestFiles(repo, 'bun'));
     expect([...files!].sort()).toEqual(
-      [
-        path.join(repo, 'app', 'package.json'),
-        path.join(repo, 'bun.lock'),
-        path.join(repo, 'package.json'),
-      ].sort()
+      [path.join(repo, 'bun.lock'), path.join(repo, 'package.json')].sort()
     );
+  });
+
+  it('finds the nearest lockfile for the package manager and its package.json', () => {
+    const files = new Set(['/repo/bun.lock', '/repo/apps/web/yarn.lock']);
+    expect(manifestFiles('/repo/apps/web', 'bun', (p) => files.has(p))).toEqual([
+      '/repo/apps/web/package.json',
+      '/repo/bun.lock',
+      '/repo/package.json',
+    ]);
+    expect(manifestFiles('/repo/apps/web', 'yarn', (p) => files.has(p))).toEqual([
+      '/repo/apps/web/package.json',
+      '/repo/apps/web/yarn.lock',
+    ]);
+    expect(manifestFiles('/repo/apps/web', 'npm', (p) => files.has(p))).toEqual([
+      '/repo/apps/web/package.json',
+    ]);
   });
 
   it('commits only the given files, leaving other staged changes staged', () => {

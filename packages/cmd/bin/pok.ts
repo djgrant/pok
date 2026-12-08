@@ -24,7 +24,13 @@ import {
   shouldDelegate,
   coreSupportsTerminalDefaults,
 } from '../src/delegate';
-import { commitFiles, dirtyManifestFiles, operationInProgress } from '../src/git';
+import {
+  commitFiles,
+  dirtyFiles,
+  manifestFiles,
+  operationInProgress,
+  type PackageManager,
+} from '../src/git';
 
 const args = process.argv.slice(2);
 
@@ -303,10 +309,10 @@ async function resolveModule(name: string, configDir: string) {
  * Detect the package manager and workspace status.
  */
 function getPMInfo(projectRoot: string): {
-  name: 'npm' | 'pnpm' | 'yarn' | 'bun';
+  name: PackageManager;
   isWorkspaceRoot: boolean;
 } {
-  let name: 'npm' | 'pnpm' | 'yarn' | 'bun' = 'npm';
+  let name: PackageManager = 'npm';
   let isWorkspaceRoot = false;
 
   if (fs.existsSync(path.join(projectRoot, 'pnpm-lock.yaml'))) {
@@ -405,7 +411,10 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
 
   console.log(`${bar}\n`);
 
-  const dirtyBefore = operationInProgress(pkgDir) ? null : dirtyManifestFiles(pkgDir);
+  const pm = getPMInfo(pkgDir).name;
+  const dirtyBefore = operationInProgress(pkgDir)
+    ? null
+    : dirtyFiles(pkgDir, manifestFiles(pkgDir, pm));
 
   try {
     const { $ } = await import('bun');
@@ -418,22 +427,25 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
     return;
   }
 
-  if (dirtyBefore) await offerCommit(pkgDir, dirtyBefore, moduleNames);
+  if (dirtyBefore) await offerCommit(pkgDir, pm, dirtyBefore, moduleNames);
 
   relaunch();
 }
 
 /**
- * Offers to commit the manifests and lockfiles the install changed. Files that
- * already had uncommitted changes before the install are left out, so the
- * commit never sweeps up the user's own edits.
+ * Offers to commit the package.json and lockfile changes the install made.
+ * Files that already had uncommitted changes before the install are left out,
+ * so the commit never sweeps up the user's own edits.
  */
 async function offerCommit(
   pkgDir: string,
+  pm: PackageManager,
   dirtyBefore: Set<string>,
   moduleNames: string[]
 ): Promise<void> {
-  const changed = [...(dirtyManifestFiles(pkgDir) ?? [])].filter((f) => !dirtyBefore.has(f));
+  // Looked up again because npm may have created the lockfile.
+  const candidates = manifestFiles(pkgDir, pm);
+  const changed = [...(dirtyFiles(pkgDir, candidates) ?? [])].filter((f) => !dirtyBefore.has(f));
   if (changed.length === 0) return;
 
   const names = changed.map((f) => path.relative(pkgDir, f)).join(', ');
