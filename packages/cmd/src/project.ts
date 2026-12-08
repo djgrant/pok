@@ -6,6 +6,7 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
@@ -38,12 +39,16 @@ const LOCKFILES: [string, PackageManager][] = [
   ['npm-shrinkwrap.json', 'npm'],
 ];
 
-/** Yields `dir` and its parents, stopping at the git repo root if there is one. */
+/**
+ * Yields `dir` and its parents, stopping at the git repo root, or outside a
+ * repo at the home folder.
+ */
 function* upToRepoRoot(dir: string, files: Files): Generator<string> {
+  const home = os.homedir();
   while (true) {
     yield dir;
     const parent = path.dirname(dir);
-    if (files.exists(path.join(dir, '.git')) || parent === dir) return;
+    if (files.exists(path.join(dir, '.git')) || dir === home || parent === dir) return;
     dir = parent;
   }
 }
@@ -110,13 +115,11 @@ export function detectPackageManager(
 
 /**
  * Returns whether `name` is in a `node_modules` folder at or above `dir`, the
- * same lookup Node does. Yarn Plug'n'Play projects have no `node_modules`, so
- * a `.pnp.cjs` on the way up counts as installed and loading decides.
+ * same lookup Node does.
  */
 export function isInstalled(name: string, dir: string, files: Files = realFiles): boolean {
   while (true) {
     if (files.exists(path.join(dir, 'node_modules', name, 'package.json'))) return true;
-    if (files.exists(path.join(dir, '.pnp.cjs'))) return true;
     const parent = path.dirname(dir);
     if (parent === dir) return false;
     dir = parent;
@@ -171,8 +174,12 @@ export function installPlan(
       const flag = atRoot && files.exists(path.join(dir, 'pnpm-workspace.yaml')) ? ' -w' : '';
       return { pm, command: `pnpm add -D ${names}${flag}`, adds };
     }
-    case 'yarn':
-      return { pm, command: `yarn add -D ${names}${atRoot && pkg?.workspaces ? ' -W' : ''}`, adds };
+    case 'yarn': {
+      // Yarn 2+, which has a .yarnrc.yml, rejects -W.
+      const flag =
+        atRoot && pkg?.workspaces && !files.exists(path.join(dir, '.yarnrc.yml')) ? ' -W' : '';
+      return { pm, command: `yarn add -D ${names}${flag}`, adds };
+    }
     case 'bun':
       return { pm, command: `bun add -d ${names}`, adds };
     case 'npm':

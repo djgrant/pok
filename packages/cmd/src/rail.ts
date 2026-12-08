@@ -127,20 +127,24 @@ export async function text(label: string, initial: string): Promise<string> {
   rl.setPrompt(prompt);
   rl.prompt();
   rl.write(initial);
-  const value: string = await new Promise((resolve) => {
+  const value: string | null = await new Promise((resolve) => {
     rl.once('line', resolve);
-    rl.once('close', () => resolve(''));
+    rl.once('close', () => resolve(null));
   });
   rl.close();
+  // Input ended mid-line, so the cursor is still on the input line.
+  if (value === null) out.write('\n');
 
-  // Erases the label and the edited line, which may have wrapped.
-  const width = stripVTControlCharacters(prompt + value).length;
-  const rows = 1 + Math.max(1, Math.ceil(width / (out.columns || 80)));
+  // Erases the label and the edited line, which may have wrapped. The cursor
+  // sits on the row after the line, so a line that exactly fills its last row
+  // spans one more row than it seems to.
+  const width = stripVTControlCharacters(prompt + (value ?? '')).length;
+  const rows = 2 + Math.floor(width / (out.columns || 80));
   readline.moveCursor(out, 0, -rows);
   readline.cursorTo(out, 0);
   readline.clearScreenDown(out);
 
-  const result = value.trim();
+  const result = (value ?? '').trim();
   step(label);
   line(styleText('dim', result || 'skipped'));
   return result;

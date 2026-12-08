@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'bun:test';
+import * as os from 'os';
+import * as path from 'path';
 import {
   detectPackageManager,
   installPlan,
@@ -27,11 +29,6 @@ describe('isInstalled', () => {
     expect(isInstalled('@pokit/core', '/repo/apps/web', fs)).toBe(true);
     expect(isInstalled('@pokit/terminal', '/repo/apps/web', fs)).toBe(false);
   });
-
-  it('counts a Yarn Plug-n-Play project as installed', () => {
-    const fs = files({ '/repo/.pnp.cjs': '' });
-    expect(isInstalled('@pokit/core', '/repo/apps/web', fs)).toBe(true);
-  });
 });
 
 describe('detectPackageManager', () => {
@@ -46,6 +43,12 @@ describe('detectPackageManager', () => {
   it('stops at the git repo root', () => {
     const fs = files({ '/home/yarn.lock': '', '/home/repo/.git/HEAD': '' });
     expect(detectPackageManager('/home/repo', fs).pm).toBe('bun');
+  });
+
+  it('stops at the home folder outside a repo', () => {
+    const home = os.homedir();
+    const fs = files({ [path.join(path.dirname(home), 'yarn.lock')]: '' });
+    expect(detectPackageManager(path.join(home, 'app'), fs).pm).toBe('bun');
   });
 
   it('falls back to the packageManager field, then bun', () => {
@@ -99,6 +102,18 @@ describe('installPlan', () => {
     expect(installPlan('/repo/apps/web', ['@pokit/core'], fs).command).toBe(
       'pnpm add -D @pokit/core'
     );
+  });
+
+  it('adds -W at a Yarn 1 workspace root but not with Yarn 2+', () => {
+    const yarn1 = {
+      '/repo/package.json': pkg({ workspaces: ['apps/*'] }),
+      '/repo/yarn.lock': '',
+    };
+    expect(installPlan('/repo', ['@pokit/core'], files(yarn1)).command).toBe(
+      'yarn add -D @pokit/core -W'
+    );
+    const yarn2 = files({ ...yarn1, '/repo/.yarnrc.yml': '' });
+    expect(installPlan('/repo', ['@pokit/core'], yarn2).command).toBe('yarn add -D @pokit/core');
   });
 });
 

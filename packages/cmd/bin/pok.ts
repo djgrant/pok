@@ -12,7 +12,7 @@
  * Then run `pok` from any project with a pok.config.ts file.
  */
 
-import { resolve } from 'bun';
+import { $, resolve } from 'bun';
 import * as fs from 'fs';
 import * as path from 'path';
 import { styleText } from 'node:util';
@@ -30,11 +30,18 @@ import {
   installPlan,
   isInstalled,
   manifestFiles,
+  realFiles,
   type PackageManager,
 } from '../src/project';
 import * as rail from '../src/rail';
 
 const args = process.argv.slice(2);
+
+// Set when pok relaunches itself after installing its packages. Removed from
+// the environment so commands pok runs don't inherit it.
+const RELAUNCH_ENV = 'POK_RELAUNCHED';
+const relaunched = process.env[RELAUNCH_ENV] === '1';
+delete process.env[RELAUNCH_ENV];
 
 // Step 0: Trampoline. If this project ships its own local `pokit` launcher that
 // is a different installation from the one running now, re-exec it (with the
@@ -139,10 +146,10 @@ Run \`pok init\` to create a pok.config.ts file.
     // it, so a missing terminal is installed now too. Otherwise the relaunch
     // would ask a second time and make a second commit.
     const missing = ['@pokit/core'];
-    if (!(await resolveModule('@pokit/terminal', configDir))) missing.push('@pokit/terminal');
+    if (!isInstalled('@pokit/terminal', configDir)) missing.push('@pokit/terminal');
     await ensureModulesInstalled(configDir, missing);
 
-    const installCmd = installCommand(configDir, missing);
+    const installCmd = installPlan(configDir, missing).command;
     console.error(
       `Error: ${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} not installed in ${configDir}\n\n` +
         'Install with:\n' +
@@ -227,7 +234,7 @@ async function resolveTerminalDefaults(
   }
 
   if (!terminal || typeof terminal.createTerminalUI !== 'function') {
-    const installCmd = installCommand(configDir, ['@pokit/terminal']);
+    const installCmd = installPlan(configDir, ['@pokit/terminal']).command;
     console.error(
       `Error: pok.config.ts omits a reporter/prompter and the default UI (@pokit/terminal) is not installed.\n\n` +
         `Install it with:\n  ${installCmd}\n\n` +
@@ -291,27 +298,13 @@ function findPackageJsonSimple(startDir: string): { pkgPath: string; pkgDir: str
 
 /**
  * Loads a module the project has installed, or returns null when it hasn't.
+ * An installed module that fails to load throws.
  */
 async function resolveModule(name: string, configDir: string) {
   // Checked on disk first: Bun's resolver can load a package the project never
   // installed, from Bun's global cache.
   if (!isInstalled(name, configDir)) return null;
-  try {
-    // 1. Try resolving from the project's node_modules
-    const projectModulePath = await resolve(name, configDir);
-    return await import(projectModulePath);
-  } catch {
-    try {
-      // 2. Try resolving from the launcher's own dependencies
-      return await import(name);
-    } catch {
-      return null;
-    }
-  }
-}
-
-function installCommand(pkgDir: string, moduleNames: string[]): string {
-  return installPlan(pkgDir, moduleNames).command;
+  return import(await resolve(name, configDir));
 }
 
 /**
@@ -323,7 +316,7 @@ function installCommand(pkgDir: string, moduleNames: string[]): string {
 async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Promise<void> {
   // A relaunched pok that still cannot resolve the modules reports the error
   // instead of offering the install again.
-  if (process.env[RELAUNCH_ENV] === '1') return;
+  if (relaunched) return;
   if (!process.stdin.isTTY || !process.stdout.isTTY) return;
 
   const { pm, command: installCmd, adds } = installPlan(pkgDir, moduleNames);
@@ -354,14 +347,13 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
     adds.length === 0 || operationInProgress(pkgDir) ? null : snapshotManifests(pkgDir, pm);
 
   const stopSpinner = rail.spinner(`Installing ${packages}`);
-  const { $ } = await import('bun');
   const result = await $`${{ raw: installCmd }}`.cwd(pkgDir).quiet().nothrow();
   stopSpinner();
 
   if (result.exitCode !== 0) {
     rail.fail(`Couldn't install ${packages}`);
     const output = `${result.stdout}${result.stderr}`.split('\n').filter((l) => l.trim());
-    for (const text of output) rail.line(styleText('dim', text));
+    for (const text of output.slice(-15)) rail.line(styleText('dim', text));
     rail.line();
     rail.close(styleText('red', '✘ Failed'));
     process.exit(1);
@@ -384,15 +376,7 @@ type ManifestSnapshot = Map<string, string | null>;
 function snapshotManifests(pkgDir: string, pm: PackageManager): ManifestSnapshot | null {
   const dirty = dirtyFiles(pkgDir, manifestFiles(pkgDir, pm));
   if (!dirty) return null;
-  return new Map([...dirty].map((f) => [f, readOrNull(f)]));
-}
-
-function readOrNull(file: string): string | null {
-  try {
-    return fs.readFileSync(file, 'utf-8');
-  } catch {
-    return null;
-  }
+  return new Map([...dirty].map((f) => [f, realFiles.read(f)]));
 }
 
 /**
@@ -413,21 +397,16 @@ async function offerCommit(
   const dirty = dirtyFiles(pkgDir, candidates);
   if (!dirty) return false;
 
-  // Paths read from the project folder unless one is outside it, as a
-  // workspace root lockfile is, where they read from the repo root instead.
-  const relative = (files: string[]) => {
-    const outside = files.some((f) => path.relative(pkgDir, f).startsWith('..'));
-    const base = (outside && findRepoRoot(pkgDir)) || pkgDir;
-    return rail.list(files.map((f) => path.relative(base, f)));
-  };
-  const clashed = [...before].some(([f, contents]) => readOrNull(f) !== contents);
+  const clashed = [...before].some(([f, contents]) => realFiles.read(f) !== contents);
   if (clashed) return false;
 
   const changed = candidates.filter((f) => dirty.has(f) && !before.has(f));
   if (changed.length === 0) return false;
 
   rail.line();
-  if (!(await rail.confirm(`Commit ${styleText('bold', relative(changed))}?`))) return false;
+  const root = findRepoRoot(pkgDir) ?? pkgDir;
+  const names = rail.list(changed.map((f) => path.relative(root, f)));
+  if (!(await rail.confirm(`Commit ${styleText('bold', names)}?`))) return false;
 
   rail.line();
   const message = await rail.text(
@@ -446,8 +425,6 @@ async function offerCommit(
   return true;
 }
 
-const RELAUNCH_ENV = 'POK_RELAUNCHED';
-
 // Bun caches a failed package lookup for the life of the process, so modules
 // installed by this process only resolve in a new process.
 function relaunch(): never {
@@ -455,29 +432,25 @@ function relaunch(): never {
     stdio: ['inherit', 'inherit', 'inherit'],
     env: { ...process.env, [RELAUNCH_ENV]: '1' },
   });
-  process.exit(proc.exitCode ?? 0);
+  // A null exit code means a signal killed it.
+  process.exit(proc.exitCode ?? 1);
 }
 
 /**
  * Run pok in fallback mode when no config is found but package.json exists.
  */
 async function runInFallbackMode(pkgDir: string) {
-  const core = await resolveModule('@pokit/core', pkgDir);
-  const terminal = await resolveModule('@pokit/terminal', pkgDir);
+  const missing = ['@pokit/core', '@pokit/terminal'].filter((m) => !isInstalled(m, pkgDir));
 
-  if ((!core || !terminal) && isBuiltinCommand(args[0])) {
+  if (missing.length > 0 && isBuiltinCommand(args[0])) {
     await runBuiltinDirect(args[0]);
     return;
   }
 
-  if (!core || !terminal) {
-    const missing = [];
-    if (!core) missing.push('@pokit/core');
-    if (!terminal) missing.push('@pokit/terminal');
-
+  if (missing.length > 0) {
     await ensureModulesInstalled(pkgDir, missing);
 
-    const installCmd = installCommand(pkgDir, missing);
+    const installCmd = installPlan(pkgDir, missing).command;
     console.error(
       `Error: Required pok modules not found.\n\n` +
         `Install them in your project to enable the fallback menu:\n` +
@@ -487,6 +460,8 @@ async function runInFallbackMode(pkgDir: string) {
     process.exit(1);
   }
 
+  const core = await resolveModule('@pokit/core', pkgDir);
+  const terminal = await resolveModule('@pokit/terminal', pkgDir);
   const { runCli, defineCommand, supportsDefaultCommands } = core;
   const { createTerminalUI } = terminal;
   const ui = createTerminalUI();
