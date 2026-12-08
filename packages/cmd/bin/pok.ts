@@ -24,6 +24,7 @@ import {
   shouldDelegate,
   coreSupportsTerminalDefaults,
 } from '../src/delegate';
+import { commitFiles, dirtyManifestFiles } from '../src/git';
 
 const args = process.argv.slice(2);
 
@@ -399,6 +400,8 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
 
   console.log(`${bar}\n`);
 
+  const dirtyBefore = dirtyManifestFiles(pkgDir);
+
   try {
     const { $ } = await import('bun');
     await $`${{ raw: installCmd }}`.cwd(pkgDir);
@@ -410,7 +413,43 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
     return;
   }
 
+  if (dirtyBefore) await offerCommit(pkgDir, dirtyBefore, moduleNames);
+
   relaunch();
+}
+
+/**
+ * Offers to commit the manifests and lockfiles the install changed. Files that
+ * already had uncommitted changes before the install are left out, so the
+ * commit never sweeps up the user's own edits.
+ */
+async function offerCommit(
+  pkgDir: string,
+  dirtyBefore: Set<string>,
+  moduleNames: string[]
+): Promise<void> {
+  const changed = [...(dirtyManifestFiles(pkgDir) ?? [])].filter((f) => !dirtyBefore.has(f));
+  if (changed.length === 0) return;
+
+  const names = changed.map((f) => path.relative(pkgDir, f)).join(', ');
+  const confirmed = await askYesNo(
+    `${styleText('cyan', '◇')}  Commit ${styleText('bold', names)}?`
+  );
+  if (!confirmed) {
+    console.log();
+    return;
+  }
+
+  const result = commitFiles(
+    pkgDir,
+    changed,
+    `chore: add ${moduleNames.map((m) => `\`${m}\``).join(', ')}`
+  );
+  if (result.ok) {
+    console.log(`\n${styleText('green', '✔')}  Committed ${names}\n`);
+  } else {
+    console.error(`\n${styleText('red', '✖')}  Failed to commit: ${result.error}\n`);
+  }
 }
 
 const RELAUNCH_ENV = 'POK_RELAUNCHED';
