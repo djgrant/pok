@@ -24,7 +24,7 @@ import {
   shouldDelegate,
   coreSupportsTerminalDefaults,
 } from '../src/delegate';
-import { commitFiles, dirtyManifestFiles } from '../src/git';
+import { commitFiles, dirtyManifestFiles, operationInProgress } from '../src/git';
 
 const args = process.argv.slice(2);
 
@@ -405,7 +405,7 @@ async function ensureModulesInstalled(pkgDir: string, moduleNames: string[]): Pr
 
   console.log(`${bar}\n`);
 
-  const dirtyBefore = dirtyManifestFiles(pkgDir);
+  const dirtyBefore = operationInProgress(pkgDir) ? null : dirtyManifestFiles(pkgDir);
 
   try {
     const { $ } = await import('bun');

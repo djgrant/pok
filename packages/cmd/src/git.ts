@@ -3,6 +3,7 @@
  * launcher installs missing pok packages.
  */
 
+import * as fs from 'fs';
 import * as path from 'path';
 
 const MANIFEST_FILES = new Set([
@@ -59,6 +60,31 @@ export function dirtyManifestFiles(dir: string): Set<string> | null {
   return files;
 }
 
+// Markers git leaves in the git dir while an operation awaits completion.
+const IN_PROGRESS_MARKERS = [
+  'MERGE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'rebase-merge',
+  'rebase-apply',
+];
+
+/**
+ * Returns true when a merge, rebase, cherry-pick or revert is in progress in
+ * the repo containing `dir`, when a separate commit would be rejected or land
+ * in the middle of the user's operation.
+ */
+export function operationInProgress(dir: string): boolean {
+  try {
+    const gitDir = git(dir, ['rev-parse', '--absolute-git-dir']);
+    if (!gitDir.ok) return false;
+    const root = gitDir.stdout.trim();
+    return IN_PROGRESS_MARKERS.some((marker) => fs.existsSync(path.join(root, marker)));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Stages and commits exactly `files`, leaving anything else the user has
  * staged out of the commit.
@@ -72,6 +98,10 @@ export function commitFiles(
   if (!add.ok) return { ok: false, error: add.stderr.trim() };
   // Passing paths to `git commit` commits only those paths (`--only`).
   const commit = git(dir, ['commit', '-m', message, '--', ...files]);
-  if (!commit.ok) return { ok: false, error: (commit.stderr || commit.stdout).trim() };
+  if (!commit.ok) {
+    // Unstage the files so they don't ride along in the user's next commit.
+    git(dir, ['reset', '-q', '--', ...files]);
+    return { ok: false, error: (commit.stderr || commit.stdout).trim() };
+  }
   return { ok: true };
 }

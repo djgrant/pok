@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { commitFiles, dirtyManifestFiles } from '../src/git';
+import { commitFiles, dirtyManifestFiles, operationInProgress } from '../src/git';
 
 function git(cwd: string, ...args: string[]): string {
   const proc = Bun.spawnSync(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
@@ -75,5 +75,35 @@ describe('git helpers', () => {
       ['bun.lock', 'package.json']
     );
     expect(git(repo, 'status', '--porcelain').trim()).toBe('M  README.md');
+  });
+
+  it('detects a merge in progress', () => {
+    expect(operationInProgress(repo)).toBe(false);
+    git(repo, 'checkout', '-q', '-b', 'other');
+    fs.writeFileSync(path.join(repo, 'README.md'), 'other');
+    git(repo, 'commit', '-q', '-am', 'other');
+    git(repo, 'checkout', '-q', '-');
+    fs.writeFileSync(path.join(repo, 'README.md'), 'main');
+    git(repo, 'commit', '-q', '-am', 'main');
+    expect(() => git(repo, 'merge', 'other')).toThrow();
+    expect(operationInProgress(repo)).toBe(true);
+  });
+
+  it('unstages the files when the commit fails', () => {
+    const hooks = path.join(repo, '.hooks');
+    fs.mkdirSync(hooks);
+    fs.writeFileSync(path.join(hooks, 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    git(repo, 'config', 'core.hooksPath', hooks);
+    fs.writeFileSync(path.join(repo, 'package.json'), '{"a":1}');
+    fs.writeFileSync(path.join(repo, 'bun.lock'), '');
+
+    const result = commitFiles(
+      repo,
+      [path.join(repo, 'package.json'), path.join(repo, 'bun.lock')],
+      'chore: add `@pokit/core`'
+    );
+
+    expect(result.ok).toBe(false);
+    expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe('');
   });
 });
