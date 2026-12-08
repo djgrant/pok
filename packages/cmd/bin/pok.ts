@@ -420,17 +420,8 @@ async function offerCommit(
     const base = (outside && findRepoRoot(pkgDir)) || pkgDir;
     return rail.list(files.map((f) => path.relative(base, f)));
   };
-  const clashes = [...before].filter(([f, contents]) => readOrNull(f) !== contents).map(([f]) => f);
-  if (clashes.length > 0) {
-    rail.line();
-    rail.line(
-      styleText(
-        'dim',
-        `Not offering to commit: ${relative(clashes)} already had uncommitted changes.`
-      )
-    );
-    return false;
-  }
+  const clashed = [...before].some(([f, contents]) => readOrNull(f) !== contents);
+  if (clashed) return false;
 
   const changed = candidates.filter((f) => dirty.has(f) && !before.has(f));
   if (changed.length === 0) return false;
@@ -438,11 +429,14 @@ async function offerCommit(
   rail.line();
   if (!(await rail.confirm(`Commit ${styleText('bold', relative(changed))}?`))) return false;
 
-  const result = commitFiles(
-    pkgDir,
-    changed,
+  rail.line();
+  const message = await rail.text(
+    'Commit message',
     `chore: add ${moduleNames.map((m) => `\`${m}\``).join(', ')}`
   );
+  if (!message) return false;
+
+  const result = commitFiles(pkgDir, changed, message);
   if (!result.ok) {
     rail.line();
     rail.warn(`Couldn't commit`);

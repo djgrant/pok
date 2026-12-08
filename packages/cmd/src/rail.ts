@@ -108,3 +108,40 @@ export async function confirm(question: string): Promise<boolean> {
   line(styleText('dim', answer ? 'Yes' : 'No'));
   return answer;
 }
+
+/**
+ * Asks for a line of text, pre-filled with `initial` for the user to edit.
+ * Once submitted, it is redrawn as a completed step. Returns the trimmed text,
+ * which is empty if the user cleared it.
+ */
+export async function text(label: string, initial: string): Promise<string> {
+  out.write(`${styleText('cyan', '◆')}  ${label}\n`);
+
+  // Terminal mode gives line editing (arrows, Ctrl-U) but takes over Ctrl-C.
+  const rl = readline.createInterface({ input: process.stdin, output: out, terminal: true });
+  rl.on('SIGINT', () => {
+    out.write('\n');
+    process.exit(130);
+  });
+  const prompt = `${BAR}  `;
+  rl.setPrompt(prompt);
+  rl.prompt();
+  rl.write(initial);
+  const value: string = await new Promise((resolve) => {
+    rl.once('line', resolve);
+    rl.once('close', () => resolve(''));
+  });
+  rl.close();
+
+  // Erases the label and the edited line, which may have wrapped.
+  const width = stripVTControlCharacters(prompt + value).length;
+  const rows = 1 + Math.max(1, Math.ceil(width / (out.columns || 80)));
+  readline.moveCursor(out, 0, -rows);
+  readline.cursorTo(out, 0);
+  readline.clearScreenDown(out);
+
+  const result = value.trim();
+  step(label);
+  line(styleText('dim', result || 'skipped'));
+  return result;
+}
