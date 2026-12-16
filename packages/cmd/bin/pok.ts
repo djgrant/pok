@@ -390,7 +390,7 @@ async function offerCommit(pkgDir: string, moduleNames: string[]): Promise<boole
 
   rail.line();
   const message = await rail.text(
-    'Commit message',
+    'Edit commit message',
     `chore: add ${moduleNames.map((m) => `\`${m}\``).join(', ')}`
   );
   if (!message) return false;
