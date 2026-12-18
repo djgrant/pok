@@ -11,6 +11,7 @@ import {
   readPackageJson,
   readRootDeps,
   readRootPins,
+  selectUnpublished,
   type Repin,
 } from './lib/release';
 import { reconcilePostPublish } from './lib/post-publish';
@@ -54,6 +55,16 @@ function readWorkspacePackages(repoRoot: string): Map<string, { dir: string; ver
   return result;
 }
 
+/** Checks one version's document, since the CDN can serve a stale list of versions. */
+async function isPublished(name: string, version: string, registry: string): Promise<boolean> {
+  const base = registry.replace(/\/+$/, '');
+  const url = `${base}/${name.replace('/', '%2f')}/${version}?t=${Date.now()}`;
+  const res = await fetch(url, { cache: 'no-store' });
+  if (res.ok) return true;
+  if (res.status === 404) return false;
+  throw new Error(`Couldn't check ${name}@${version} on ${registry}: HTTP ${res.status}`);
+}
+
 /**
  * Handoff from `publish` to its post-command. `reconcile: false` marks runs
  * with nothing to reconcile (dry runs, Verdaccio publishes).
@@ -76,8 +87,9 @@ export const command = defineCommand({
   context: {
     packages: {
       from: 'flag',
-      schema: z.enum(['scoped', 'cli', 'all']),
-      description: 'Package group to publish: scoped (@pokit/*), cli (pokit, create-pokit), or all',
+      schema: z.enum(['scoped', 'cli', 'all']).optional(),
+      description:
+        'Package group to publish: scoped (@pokit/*), cli (pokit, create-pokit), or all. Default: every package with an unpublished release version',
     },
     dryRun: {
       from: 'flag',
@@ -96,8 +108,7 @@ export const command = defineCommand({
     },
   },
   run: async (r, ctx) => {
-    const group = PACKAGE_GROUPS[ctx.context.packages as PackageGroup];
-    const filterArgs = group.packages.map((pkg) => `--filter "${pkg}"`).join(' ');
+    const selected = ctx.context.packages as PackageGroup | undefined;
     const dryRunFlag = ctx.context.dryRun ? ' --dry-run' : '';
     const registry = ctx.context.verdaccio
       ? process.env.VERDACCIO_REGISTRY || 'http://localhost:4873/'
@@ -123,12 +134,22 @@ export const command = defineCommand({
     }
 
     // Versions pnpm will publish (whatever is in each package.json right now).
-    const toPublish = new Map<string, string>();
-    for (const name of group.packages) {
+    const candidates = new Map<string, string>();
+    for (const name of PACKAGE_GROUPS[selected ?? 'all'].packages) {
       const pkg = workspacePackages.get(name);
       if (!pkg) throw new Error(`Workspace package not found for "${name}"`);
-      toPublish.set(name, pkg.version);
+      candidates.set(name, pkg.version);
     }
+    const toPublish = selected
+      ? candidates
+      : await selectUnpublished(candidates, (name, version) => isPublished(name, version, registry));
+    if (toPublish.size === 0) {
+      r.reporter.info(`Every release version is already on ${registry}. Nothing to publish.`);
+      return { registry, skipPush: ctx.context.skipPush ?? false, published: {}, reconcile: false };
+    }
+    const filterArgs = [...toPublish.keys()].map((pkg) => `--filter "${pkg}"`).join(' ');
+    const specs = [...toPublish].map(([name, version]) => `  ${name}@${version}`);
+    r.reporter.info(`Publishing to ${registry}:\n${specs.join('\n')}`);
 
     const whoamiResult = await $`npm whoami --registry ${registry}`.quiet().nothrow();
     if (whoamiResult.exitCode !== 0) {
@@ -148,7 +169,7 @@ export const command = defineCommand({
         );
       });
 
-      await g.activity(`Publish ${group.packages.length} packages`, async () => {
+      await g.activity(`Publish ${toPublish.size} packages`, async () => {
         const gitCheckFlag = ctx.context.dryRun || ctx.context.verdaccio ? ' --no-git-checks' : '';
         // Use interactive mode to allow browser auth / OTP prompts
         await r.exec(`pnpm ${filterArgs} publish --access public --registry ${registry}${dryRunFlag}${gitCheckFlag}`, {
@@ -176,7 +197,7 @@ export const command = defineCommand({
     }
 
     if (ctx.context.verdaccio) {
-      r.reporter.success(`Published ${group.packages.length} packages to ${registry}`);
+      r.reporter.success(`Published ${toPublish.size} packages to ${registry}`);
       r.reporter.info(
         'Verdaccio publish: skipping root repin / workspace bump (registry versions are local-only).',
       );

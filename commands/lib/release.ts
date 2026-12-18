@@ -137,6 +137,19 @@ export function computeReconcileBump(
   return computeAheadVersion(p);
 }
 
+/**
+ * Picks the packages whose release version isn't on the registry. Skips the
+ * `-dev.N` versions that `computeAheadVersion` opens, which are never released.
+ */
+export async function selectUnpublished(
+  versions: Map<string, string>,
+  isPublished: (name: string, version: string) => Promise<boolean>,
+): Promise<Map<string, string>> {
+  const releases = [...versions].filter(([, version]) => semver.prerelease(version)?.[0] !== 'dev');
+  const landed = await Promise.all(releases.map(([name, version]) => isPublished(name, version)));
+  return new Map(releases.filter((_, i) => !landed[i]));
+}
+
 export interface InvariantViolation {
   name: string;
   version: string;

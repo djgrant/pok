@@ -9,7 +9,21 @@ import {
   repinSpec,
   resolvePinnedVersion,
   resolveTargetPackage,
+  selectUnpublished,
 } from './release';
+
+describe('selectUnpublished', () => {
+  test('skips published versions and dev versions', async () => {
+    const versions = new Map([
+      ['@pokit/core', '1.0.3'],
+      ['@pokit/op', '1.0.2'],
+      ['pokit', '0.5.3-dev.0'],
+      ['create-pokit', '0.5.3-rc.0'],
+    ]);
+    const unpublished = await selectUnpublished(versions, async (name) => name === '@pokit/op');
+    expect([...unpublished.keys()]).toEqual(['@pokit/core', 'create-pokit']);
+  });
+});
 
 describe('resolveTargetPackage', () => {
   test('resolves npm alias specs to the aliased package', () => {

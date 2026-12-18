@@ -17,3 +17,5 @@ minimumReleaseAgeExclude:
   # Our own packages are dogfooded from the registry; never gate them by release age.
   - '@pokit/*'
   - 'pokit'
+patchedDependencies:
+  '@changesets/assemble-release-plan@6.0.10': patches/@changesets__assemble-release-plan@6.0.10.patch
