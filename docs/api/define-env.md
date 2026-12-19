@@ -32,12 +32,16 @@ function defineEnvResolver<TContext, TAvailableVars extends string>(config: {
 
 ### Configuration
 
+::table{stack}
+
 | Property          | Type                | Description                                      |
 | ----------------- | ------------------- | ------------------------------------------------ |
 | `requiredContext` | `StandardSchemaV1`  | Schema for context this resolver needs           |
 | `availableVars`   | `readonly string[]` | List of variable names this resolver can provide |
 | `resolve`         | `Function`          | Async function to fetch requested variables      |
 | `write`           | `Function`          | Optional function to persist variables           |
+
+::
 
 ### Example
 

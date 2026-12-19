@@ -66,11 +66,15 @@ export default defineConfig({
 
 ## Surfaces
 
+::table{stack}
+
 | Surface | Type | Role |
 | --- | --- | --- |
 | `reporter` | `ReporterAdapter` | Subscribes to the event bus and renders spinners, groups, and logs. |
 | `prompter` | `Prompter` | Interactive `select`, `multiselect`, `confirm`, `text`, `password`, and `autocomplete`. |
 | `navigator` | `Navigator` | Menu presentation policy: breadcrumbs, choose/back/exit, up-navigation on cancel. |
+
+::
 
 ## Related
 

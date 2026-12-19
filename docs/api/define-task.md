@@ -36,6 +36,8 @@ function defineTask<TEnv, TParams, TEnvWriter, TReturn>(config: {
 
 ## Configuration
 
+::table{stack}
+
 | Property     | Type                 | Description                                           |
 | ------------ | -------------------- | ----------------------------------------------------- |
 | `label`      | `string`             | Human-readable label                                  |
@@ -46,6 +48,8 @@ function defineTask<TEnv, TParams, TEnvWriter, TReturn>(config: {
 | `retry`      | `RetryConfig`        | Retry configuration for failed executions             |
 | `exec`       | `string \| Function` | Shell command to execute                              |
 | `run`        | `Function`           | Custom execution logic                                |
+
+::
 
 ### RetryConfig
 

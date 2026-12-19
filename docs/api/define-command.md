@@ -16,6 +16,8 @@ function defineCommand<C extends ContextDef>(config: CommandConfig<C>): CommandC
 
 ## CommandConfig
 
+::table{stack}
+
 | Property               | Type                                     | Description                                             |
 | ---------------------- | ---------------------------------------- | ------------------------------------------------------- |
 | `label`                | `string`                                 | One-line label for menus and help (max 60 characters)   |
@@ -29,6 +31,8 @@ function defineCommand<C extends ContextDef>(config: CommandConfig<C>): CommandC
 | `quietRunAll`          | `boolean`                                | Capture output when running all children. Default: true |
 | `output`               | `StandardSchemaV1`                       | Output schema for typed, structured command output      |
 | `format`               | `FormatFn<O>`                            | Human-readable format function for output data          |
+
+::
 
 ## Context Definition
 
