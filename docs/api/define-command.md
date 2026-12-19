@@ -171,7 +171,7 @@ When `output` is defined:
 - `format()` is called for human display (no `--format` flag)
 - Data goes to stdout, diagnostics to stderr via reporter
 
-See [Structured Output](../concepts/output.md) for details.
+See [Structured Output](../manual/output.md) for details.
 
 ## Examples
 

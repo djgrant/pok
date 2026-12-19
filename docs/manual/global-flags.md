@@ -183,7 +183,7 @@ export const command = defineCommand({
 
 Flags can also define a `resolve` function to load interactive options (including pagination).
 
-See [defineCommand](./api/define-command.md) for full details on defining command flags.
+See [defineCommand](../api/define-command.md) for full details on defining command flags.
 
 ## The `poks` Binary
 
@@ -197,4 +197,4 @@ poks
 poks --clear
 ```
 
-See [Command History](./concepts/history.md) for more details.
+See [Command History](./history.md) for more details.
