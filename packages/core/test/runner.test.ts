@@ -597,3 +597,36 @@ describe('retry functionality', () => {
     });
   });
 });
+
+// =============================================================================
+// Interactive exec Tests
+// =============================================================================
+
+describe('exec with interactive', () => {
+  // Inherited output goes straight to the terminal, so the error can't include it.
+  for (const [form, cmd] of [
+    ['array', ['sh', '-c', 'echo inherited; exit 1']],
+    ['string', 'echo inherited; exit 1'],
+  ] as const) {
+    it(`gives the ${form} form the terminal`, async () => {
+      const runner = createTestRunner();
+      const error = await Promise.resolve(
+        runner.exec(cmd as string | string[], { interactive: true })
+      ).catch((e) => e);
+      expect(error).toBeInstanceOf(CommandError);
+      expect(error.output).toBe('');
+    });
+  }
+
+  it('kills the command when the runner is aborted', async () => {
+    const controller = new AbortController();
+    const runner = createTestRunner({ signal: controller.signal });
+    setTimeout(() => controller.abort(), 50);
+    const started = Date.now();
+    const error = await Promise.resolve(
+      runner.exec(['sleep', '5'], { interactive: true })
+    ).catch((e) => e);
+    expect(error).toBeInstanceOf(AbortError);
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+});

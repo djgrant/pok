@@ -669,6 +669,26 @@ export function createRunner<TContext extends Record<string, unknown>>(
         // Bun shell form: apply env and cwd, then await
         // This only works in Bun runtime - in Node.js, ShellPromise won't exist
         await cmd.env(env).cwd(runCwd);
+      } else if (interactive) {
+        // The command gets the real terminal, for prompts, colour and live output.
+        // Its output can't be captured for error messages.
+        const argv = Array.isArray(cmd) ? cmd : ['sh', '-c', cmd.trim()];
+        const proc = runtime.spawn(argv, { cwd: runCwd, stdio: 'inherit', env });
+        const kill = () => proc.kill();
+
+        runnerProcesses.add(proc);
+        runSignal?.addEventListener('abort', kill, { once: true });
+        const exitCode = await proc.exited;
+        runSignal?.removeEventListener('abort', kill);
+        runnerProcesses.delete(proc);
+
+        if (runSignal?.aborted) {
+          throw new AbortError();
+        }
+
+        if (exitCode !== 0) {
+          throw new CommandError(`Command failed: ${cmdLabel}`, '');
+        }
       } else if (Array.isArray(cmd)) {
         // Array form: bypass shell entirely using runtime.spawn
         // Always pipe output so we can capture it for error messages
@@ -775,128 +795,106 @@ export function createRunner<TContext extends Record<string, unknown>>(
       } else {
         // String form: pass to sh -c
         const finalCmd = cmd.trim();
-        if (interactive) {
-          // Interactive mode: use spawn with inherited stdio for browser auth, OTP prompts, etc.
-          // Cannot capture output in interactive mode
-          const proc = runtime.spawn(['sh', '-c', finalCmd], {
-            cwd: runCwd,
-            stdio: 'inherit',
-            env,
-          });
+        // Always pipe and capture output so we can show it on failure
+        const proc = runtime.spawn(['sh', '-c', finalCmd], {
+          cwd: runCwd,
+          stdio: 'pipe',
+          env,
+        });
 
-          runnerProcesses.add(proc);
-          const exitCode = await proc.exited;
-          runnerProcesses.delete(proc);
+        runnerProcesses.add(proc);
 
-          if (runSignal?.aborted) {
-            throw new AbortError();
-          }
+        // Capture output while optionally streaming to terminal
+        const stdoutChunks: Uint8Array[] = [];
+        const stderrChunks: Uint8Array[] = [];
 
-          if (exitCode !== 0) {
-            throw new CommandError(`Command failed: ${finalCmd}`, '');
-          }
-        } else {
-          // Always pipe and capture output so we can show it on failure
-          const proc = runtime.spawn(['sh', '-c', finalCmd], {
-            cwd: runCwd,
-            stdio: 'pipe',
-            env,
-          });
-
-          runnerProcesses.add(proc);
-
-          // Capture output while optionally streaming to terminal
-          const stdoutChunks: Uint8Array[] = [];
-          const stderrChunks: Uint8Array[] = [];
-
-          // Read streams in parallel with process execution
-          const readStream = async (
-            stream: ReadableStream<Uint8Array> | null,
-            chunks: Uint8Array[],
-            output: NodeJS.WriteStream | null
-          ): Promise<void> => {
-            if (!stream) return;
-            const reader = stream.getReader();
-            try {
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                if (value) {
-                  chunks.push(value);
-                  if (output) {
-                    output.write(value);
-                  }
+        // Read streams in parallel with process execution
+        const readStream = async (
+          stream: ReadableStream<Uint8Array> | null,
+          chunks: Uint8Array[],
+          output: NodeJS.WriteStream | null
+        ): Promise<void> => {
+          if (!stream) return;
+          const reader = stream.getReader();
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) {
+                chunks.push(value);
+                if (output) {
+                  output.write(value);
                 }
               }
+            }
+          } catch {
+            // Stream may be cancelled when process is killed
+          } finally {
+            reader.releaseLock();
+          }
+        };
+
+        const stdoutPromise = readStream(
+          proc.stdout,
+          stdoutChunks,
+          runQuiet ? null : process.stdout
+        );
+        const stderrPromise = readStream(
+          proc.stderr,
+          stderrChunks,
+          runQuiet ? null : process.stderr
+        );
+
+        // Create abort promise if signal provided
+        const abortPromise = runSignal
+          ? new Promise<'aborted'>((resolve) => {
+              if (runSignal.aborted) resolve('aborted');
+              else runSignal.addEventListener('abort', () => resolve('aborted'), { once: true });
+            })
+          : null;
+
+        // Wait for exit code, racing against abort signal
+        const exitResult = abortPromise
+          ? await Promise.race([
+              proc.exited.then((code) => ({ type: 'exit' as const, code })),
+              abortPromise,
+            ])
+          : { type: 'exit' as const, code: await proc.exited };
+
+        runnerProcesses.delete(proc);
+
+        if (exitResult === 'aborted' || runSignal?.aborted) {
+          // Kill the process if still running
+          if (!proc.killed) {
+            try {
+              proc.kill();
             } catch {
-              // Stream may be cancelled when process is killed
-            } finally {
-              reader.releaseLock();
+              // Process may already be dead
             }
-          };
-
-          const stdoutPromise = readStream(
-            proc.stdout,
-            stdoutChunks,
-            runQuiet ? null : process.stdout
-          );
-          const stderrPromise = readStream(
-            proc.stderr,
-            stderrChunks,
-            runQuiet ? null : process.stderr
-          );
-
-          // Create abort promise if signal provided
-          const abortPromise = runSignal
-            ? new Promise<'aborted'>((resolve) => {
-                if (runSignal.aborted) resolve('aborted');
-                else runSignal.addEventListener('abort', () => resolve('aborted'), { once: true });
-              })
-            : null;
-
-          // Wait for exit code, racing against abort signal
-          const exitResult = abortPromise
-            ? await Promise.race([
-                proc.exited.then((code) => ({ type: 'exit' as const, code })),
-                abortPromise,
-              ])
-            : { type: 'exit' as const, code: await proc.exited };
-
-          runnerProcesses.delete(proc);
-
-          if (exitResult === 'aborted' || runSignal?.aborted) {
-            // Kill the process if still running
-            if (!proc.killed) {
-              try {
-                proc.kill();
-              } catch {
-                // Process may already be dead
-              }
-            }
-            throw new AbortError();
           }
+          throw new AbortError();
+        }
 
-          const exitCode = exitResult.code;
+        const exitCode = exitResult.code;
 
-          // Give streams a short time to flush, but don't block indefinitely
-          await Promise.race([
-            Promise.all([stdoutPromise, stderrPromise]),
-            new Promise((resolve) => setTimeout(resolve, 100)),
-          ]);
+        // Give streams a short time to flush, but don't block indefinitely
+        await Promise.race([
+          Promise.all([stdoutPromise, stderrPromise]),
+          new Promise((resolve) => setTimeout(resolve, 100)),
+        ]);
 
-          if (exitCode !== 0) {
-            const decoder = new TextDecoder();
-            const stdout = stdoutChunks
-              .map((c) => decoder.decode(c))
-              .join('')
-              .trim();
-            const stderr = stderrChunks
-              .map((c) => decoder.decode(c))
-              .join('')
-              .trim();
-            const output = [stdout, stderr].filter(Boolean).join('\n');
-            throw new CommandError(`Command failed: ${finalCmd}`, output);
-          }
+        if (exitCode !== 0) {
+          const decoder = new TextDecoder();
+          const stdout = stdoutChunks
+            .map((c) => decoder.decode(c))
+            .join('')
+            .trim();
+          const stderr = stderrChunks
+            .map((c) => decoder.decode(c))
+            .join('')
+            .trim();
+          const output = [stdout, stderr].filter(Boolean).join('\n');
+          throw new CommandError(`Command failed: ${finalCmd}`, output);
         }
       }
     } catch (error) {
