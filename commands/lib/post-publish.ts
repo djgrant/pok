@@ -1,6 +1,5 @@
 import { readdirSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import type { Runner } from '@pokit/core';
 import { $ } from 'bun';
 import {
@@ -14,9 +13,6 @@ import {
   readRootPins,
   setPackageVersion,
 } from './release';
-
-/** Run after a publish lands, if present; same path as pok-plugins' release(). */
-const PUBLISHED_HOOK = join(homedir(), '.config', 'pok', 'hooks', 'published');
 
 const PUBLISHABLE = [
   '@pokit/core',
@@ -100,24 +96,6 @@ export async function reconcilePostPublish(r: Runner, opts: ReconcileOptions): P
       const result = await $`npm view ${name} version --prefer-online --registry ${registry}`.quiet().nothrow();
       const version = result.stdout.toString().trim();
       if (result.exitCode === 0 && version) published.set(name, version);
-    }
-
-    // A machine-local hook (absent on CI and other machines) gets what shipped,
-    // e.g. to update the repos that depend on it. It runs before the
-    // bookkeeping so a failure there doesn't skip it, and on direct invocation
-    // gets the latest versions, so `pok post:publish` re-runs it.
-    const shipped = waitFor ?? published;
-    if (shipped.size > 0 && existsSync(PUBLISHED_HOOK)) {
-      await g.activity(`Run ${PUBLISHED_HOOK}`, async () => {
-        const packages = [...shipped].map(([name, version]) => ({ name, version }));
-        const payload = JSON.stringify({ registry, packages, repo: r.cwd });
-        // The packages are published either way: report a failing hook, don't fail on it.
-        try {
-          await r.exec([PUBLISHED_HOOK, payload]);
-        } catch (error) {
-          r.reporter.warn(`${PUBLISHED_HOOK} failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      });
     }
 
     await g.activity('Repin root deps to latest published versions', async (a) => {
