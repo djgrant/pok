@@ -26,13 +26,13 @@
   },
   "devDependencies": {
     "@changesets/cli": "^2.31.1",
-    "@pokit/core": "npm:@pokit/core@1.0.3",
-    "@pokit/terminal": "npm:@pokit/terminal@1.0.3",
+    "@pokit/core": "npm:@pokit/core@1.0.4",
+    "@pokit/terminal": "npm:@pokit/terminal@1.0.4",
     "@types/bun": "latest",
     "@types/node": "^26.6.12",
     "@types/semver": "^7.7.0",
     "pok-plugins": "github:djgrant/pok-plugins",
-    "pokit": "0.5.3",
+    "pokit": "0.5.4",
     "semver": "^7.7.0",
     "typescript": "^5.8.3",
     "zod": "^4.3.6"
