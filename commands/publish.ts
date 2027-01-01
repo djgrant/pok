@@ -68,8 +68,9 @@ async function isPublished(name: string, version: string, registry: string): Pro
 
 /**
  * Handoff from `publish` to its post-command. `reconcile: false` marks runs
- * with nothing to reconcile (dry runs, Verdaccio publishes), and publishes on
- * GitHub, where publish.yml reconciles in a job of its own.
+ * with nothing to reconcile (dry runs, Verdaccio publishes), and the run on
+ * GitHub. It can't update the lockfile, which needs the private docs package,
+ * so the machine that started the publish reconciles.
  */
 const PublishOutput = z.object({
   reconcile: z.boolean(),
@@ -189,8 +190,12 @@ export const command = defineCommand({
         throw new Error('The working tree has uncommitted changes');
       }
       await publishOnGitHub(r, releaseBranch([...toPublish.values()]));
-      r.reporter.info('publish.yml has opened the next dev versions on main. Pull them before you continue.');
-      return { registry, skipPush: false, published: Object.fromEntries(toPublish), reconcile: false };
+      return {
+        registry,
+        skipPush: ctx.context.skipPush ?? false,
+        published: Object.fromEntries(toPublish),
+        reconcile: true,
+      };
     }
 
     // With a trusted publisher, pnpm gets a token for each package as it
