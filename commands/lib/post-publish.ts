@@ -146,7 +146,8 @@ export async function reconcilePostPublish(r: Runner, opts: ReconcileOptions): P
       // Same filter as CI: the docs site's @notation/docs git dep is not
       // available in every environment. Retry in case the registry is still
       // catching up after the publish wait loop.
-      await r.exec(['pnpm', 'install', '--filter', '!@pokit/docs-site'], {
+      // In CI, pnpm refuses to change the lockfile by default.
+      await r.exec(['pnpm', 'install', '--no-frozen-lockfile', '--filter', '!@pokit/docs-site'], {
         retry: { maxAttempts: 4, delay: 3000 },
       });
     });
