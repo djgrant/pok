@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { defineCommand, definePostCommand } from '@pokit/core';
 import { $ } from 'bun';
+import { publishOnGitHub, releaseBranch } from 'pok-plugins';
 import {
   computeAheadVersion,
   computeRepins,
@@ -67,7 +68,8 @@ async function isPublished(name: string, version: string, registry: string): Pro
 
 /**
  * Handoff from `publish` to its post-command. `reconcile: false` marks runs
- * with nothing to reconcile (dry runs, Verdaccio publishes).
+ * with nothing to reconcile (dry runs, Verdaccio publishes), and publishes on
+ * GitHub, where publish.yml reconciles in a job of its own.
  */
 const PublishOutput = z.object({
   reconcile: z.boolean(),
@@ -101,6 +103,21 @@ export const command = defineCommand({
       schema: z.boolean().default(false),
       description: 'Publish to local Verdaccio (default: http://localhost:4873/) instead of npmjs',
     },
+    local: {
+      from: 'flag',
+      schema: z.boolean().default(false),
+      description: 'Publish from this machine instead of GitHub Actions',
+    },
+    yes: {
+      from: 'flag',
+      schema: z.boolean().default(false),
+      description: 'Publish without asking to confirm the list of packages',
+    },
+    skipInstall: {
+      from: 'flag',
+      schema: z.boolean().default(false),
+      description: 'Use the dependencies that are already installed',
+    },
     skipPush: {
       from: 'flag',
       schema: z.boolean().optional(),
@@ -113,6 +130,11 @@ export const command = defineCommand({
     const registry = ctx.context.verdaccio
       ? process.env.VERDACCIO_REGISTRY || 'http://localhost:4873/'
       : 'https://registry.npmjs.org/';
+
+    const remote = !ctx.context.local && !ctx.context.dryRun && !ctx.context.verdaccio;
+    if (remote && selected) {
+      throw new Error('GitHub publishes every unpublished version. Use --packages with --local.');
+    }
 
     const repoRoot = r.cwd;
     const rootPackageJsonPath = join(repoRoot, 'package.json');
@@ -140,9 +162,12 @@ export const command = defineCommand({
       if (!pkg) throw new Error(`Workspace package not found for "${name}"`);
       candidates.set(name, pkg.version);
     }
-    const toPublish = selected
+    const unpublished = selected
       ? candidates
       : await selectUnpublished(candidates, (name, version) => isPublished(name, version, registry));
+    // Between releases every workspace has a dev version, which is never
+    // published. A dry run then covers all of them.
+    const toPublish = ctx.context.dryRun && unpublished.size === 0 ? candidates : unpublished;
     if (toPublish.size === 0) {
       r.reporter.info(`Every release version is already on ${registry}. Nothing to publish.`);
       return { registry, skipPush: ctx.context.skipPush ?? false, published: {}, reconcile: false };
@@ -151,15 +176,39 @@ export const command = defineCommand({
     const specs = [...toPublish].map(([name, version]) => `  ${name}@${version}`);
     r.reporter.info(`Publishing to ${registry}:\n${specs.join('\n')}`);
 
-    const whoamiResult = await $`npm whoami --registry ${registry}`.quiet().nothrow();
-    if (whoamiResult.exitCode !== 0) {
-      throw new Error(`Not logged in for registry ${registry}. Run: npm login --registry ${registry}`);
+    if (!ctx.context.dryRun && !ctx.context.yes) {
+      if (!process.stdin.isTTY) throw new Error('Pass --yes to publish without a terminal to confirm in');
+      if (!(await r.prompter.confirm({ message: `Publish ${toPublish.size} packages?`, initialValue: false }))) {
+        r.reporter.info('Nothing published.');
+        return { registry, skipPush: false, published: {}, reconcile: false };
+      }
+    }
+
+    if (remote) {
+      if ((await $`git status --porcelain`.quiet().text()).trim() !== '') {
+        throw new Error('The working tree has uncommitted changes');
+      }
+      await publishOnGitHub(r, releaseBranch([...toPublish.values()]));
+      r.reporter.info('publish.yml has opened the next dev versions on main. Pull them before you continue.');
+      return { registry, skipPush: false, published: Object.fromEntries(toPublish), reconcile: false };
+    }
+
+    // With a trusted publisher, pnpm gets a token for each package as it
+    // publishes it, so there is no login to check.
+    const trusted = process.env.ACTIONS_ID_TOKEN_REQUEST_URL !== undefined;
+    if (!ctx.context.dryRun && !trusted) {
+      const whoamiResult = await $`npm whoami --registry ${registry}`.quiet().nothrow();
+      if (whoamiResult.exitCode !== 0) {
+        throw new Error(`Not logged in for registry ${registry}. Run: npm login --registry ${registry}`);
+      }
     }
 
     await r.group(`Publish to ${registry}`, { layout: 'sequence' }, async (g) => {
-      await g.activity('Install workspace dependencies', async () => {
-        await r.exec('pnpm install --frozen-lockfile');
-      });
+      if (!ctx.context.skipInstall) {
+        await g.activity('Install workspace dependencies', async () => {
+          await r.exec('pnpm install --frozen-lockfile');
+        });
+      }
 
       await g.activity('Build packages', async () => {
         await r.exec('bun tsc --build');
@@ -170,10 +219,12 @@ export const command = defineCommand({
       });
 
       await g.activity(`Publish ${toPublish.size} packages`, async () => {
-        const gitCheckFlag = ctx.context.dryRun || ctx.context.verdaccio ? ' --no-git-checks' : '';
+        // pnpm only publishes from main, and GitHub publishes from the release branch.
+        const gitCheckFlag =
+          ctx.context.dryRun || ctx.context.verdaccio || process.env.GITHUB_ACTIONS ? ' --no-git-checks' : '';
         // Use interactive mode to allow browser auth / OTP prompts
         await r.exec(`pnpm ${filterArgs} publish --access public --registry ${registry}${dryRunFlag}${gitCheckFlag}`, {
-          interactive: !ctx.context.dryRun,
+          interactive: !ctx.context.dryRun && process.stdin.isTTY,
         });
       });
     });
@@ -205,7 +256,7 @@ export const command = defineCommand({
       return { ...handoff, reconcile: false };
     }
 
-    return { ...handoff, reconcile: true };
+    return { ...handoff, reconcile: !process.env.GITHUB_ACTIONS };
   },
 });
 
@@ -227,6 +278,11 @@ export const post = definePostCommand({
       schema: z.boolean().optional(),
       description: 'Skip pushing the bookkeeping commit to remote',
     },
+    wait: {
+      from: 'flag',
+      schema: z.boolean().default(false),
+      description: "Wait until npm serves the workspace's release versions (direct invocation only)",
+    },
   },
   run: async (r, ctx) => {
     if (ctx.input && !ctx.input.reconcile) return;
@@ -242,10 +298,23 @@ export const post = definePostCommand({
     await reconcilePostPublish(r, {
       registry,
       skipPush: ctx.input?.skipPush ?? ctx.context.skipPush ?? false,
-      waitFor: ctx.input ? new Map(Object.entries(ctx.input.published)) : undefined,
+      waitFor: ctx.input
+        ? new Map(Object.entries(ctx.input.published))
+        : ctx.context.wait
+          ? releaseVersions(r.cwd)
+          : undefined,
     });
   },
 });
+
+/** Versions in the workspace, without the dev versions that are never released. */
+function releaseVersions(repoRoot: string): Map<string, string> {
+  return new Map(
+    [...readWorkspacePackages(repoRoot)]
+      .map(([name, { version }]) => [name, version] as const)
+      .filter(([, version]) => !version.includes('-dev.')),
+  );
+}
 
 function reportPlan(
   reporter: { info(message: string): void },

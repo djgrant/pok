@@ -69,7 +69,8 @@ export async function reconcilePostPublish(r: Runner, opts: ReconcileOptions): P
     if (waitFor && waitFor.size > 0) {
       await g.activity('Wait for published versions to land on the registry', async (a) => {
         const pending = new Map(waitFor);
-        const maxAttempts = 30;
+        // npm's CDN keeps a package's list of versions for 5 minutes.
+        const maxAttempts = 75;
         const intervalMs = 5000;
         for (let attempt = 1; attempt <= maxAttempts && pending.size > 0; attempt++) {
           for (const [name, version] of [...pending]) {
