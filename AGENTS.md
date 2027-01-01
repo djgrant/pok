@@ -25,4 +25,4 @@ If the publish fails, fix the cause and run step 4 again. It skips the versions 
 
 After the publish, the command moves this repository to the published versions, opens the next `-dev.0` versions, and pushes that commit to `main`. If only this part fails, run `pnpm exec pok post:publish`.
 
-npm can't trust GitHub to publish a package that doesn't exist yet. For a new package, ask the user to run `pnpm exec pok publish --local` once, and then `pnpm exec pok setup-publishing --only <name>`. Both need their npm login.
+Before you publish a new package for the first time, ask the user to run `pnpm exec pok setup-publishing --only <name>`, which needs their npm login. It creates the package on npm with an empty placeholder version, and lets GitHub publish it. Release the package within 2 days, or npm takes that permission away.
